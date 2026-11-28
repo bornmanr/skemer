@@ -427,8 +427,18 @@ function browseView(): string {
       </section>`;
 }
 
+function repositoryManagedLabel(repo: RepositoryStatus["repositories"][number]): string {
+  const note = repo.note ?? "";
+  if (note.includes("veldmuis.conf")) return "Managed by Veldmuis";
+  if (note.startsWith("Required")) return "Required";
+  if (note) return "Managed";
+  return "Read-only";
+}
+
 function repositoryRowHtml(repo: RepositoryStatus["repositories"][number]): string {
   const action = repo.enabled ? "Disable" : "Enable";
+  const note = repo.note ?? "";
+  const showNote = note.length > 0 && !note.startsWith("Required repository");
   return `
     <div class="repo-row">
       <div class="repo-row-main">
@@ -437,13 +447,13 @@ function repositoryRowHtml(repo: RepositoryStatus["repositories"][number]): stri
         <span class="muted">${repo.package_count} packages${repo.synced_at ? ` · synced ${escapeHtml(repo.synced_at)}` : ""}</span>
       </div>
       <div class="repo-row-side">
-        ${repo.note ? `<span class="muted">${escapeHtml(repo.note)}</span>` : ""}
         ${
           repo.toggleable
             ? `<button class="btn small" data-repo="${escapeHtml(repo.name)}" data-enable="${repo.enabled ? "false" : "true"}" ${state.repositoryBusy ? "disabled" : ""}>${action}</button>`
-            : ""
+            : `<span class="repo-lock" title="${escapeHtml(note)}">${escapeHtml(repositoryManagedLabel(repo))}</span>`
         }
       </div>
+      ${showNote ? `<div class="repo-note">${escapeHtml(note)}</div>` : ""}
     </div>`;
 }
 
@@ -471,7 +481,8 @@ function settingsView(): string {
       <h3 class="settings-heading">Repositories</h3>
       ${
         repositories
-          ? `<div class="repo-list">${repositories.repositories.map(repositoryRowHtml).join("")}</div>
+          ? `<p class="repo-help">Required repositories are always on. Managed repositories follow the system configuration.</p>
+             <div class="repo-list">${repositories.repositories.map(repositoryRowHtml).join("")}</div>
              ${repositories.parallel_downloads_editable
                ? `<label class="inline-setting">Parallel downloads
                     <input id="setting-parallel" type="number" min="1" max="10" value="${repositories.parallel_downloads}">
