@@ -1438,7 +1438,10 @@ mod tests {
 
         let error = refresh_databases_with(script.to_str().expect("script path"))
             .expect_err("refresh failure");
-        assert!(error.to_string().contains("failed retrieving file"));
+        assert!(
+            error.to_string().contains("failed retrieving file"),
+            "unexpected refresh error: {error}"
+        );
     }
 
     #[test]
