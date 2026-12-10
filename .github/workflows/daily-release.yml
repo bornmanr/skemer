@@ -162,7 +162,49 @@ jobs:
     name: Publish the signed release
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
+    # The called workflow reads its GPG secrets from the `release` environment.
+    # Environment secrets are not inherited automatically, so pass them on.
+    secrets: inherit
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
       ref: ${{ needs.prepare.outputs.ref }}
+
+  alert:
+    name: Report the failed release
+    needs: [prepare, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the release failure issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          title="Daily release is failing"
+          body="$(cat <<EOF
+          The daily release failed on $(date -u +'%Y-%m-%d %H:%M UTC').
+
+          - Run: ${RUN_URL}
+          - Commit: \`${GITHUB_SHA}\`
+          - Tag: \`${RELEASE_TAG:-unknown}\`
+
+          Fix the cause, then re-run the workflow. This issue stays open until it is closed by hand.
+          EOF
+          )"
+          existing="$(gh issue list --state open --json number,title \
+            --jq "[.[] | select(.title == \"${title}\")][0].number // empty")"
+          if [[ -n "${existing}" ]]; then
+            gh issue comment "${existing}" --body "${body}"
+            echo "Added a comment to issue #${existing}."
+          else
+            gh issue create --title "${title}" --body "${body}"
+            echo "Opened a new issue."
+          fi

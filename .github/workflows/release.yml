@@ -4,6 +4,17 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    # Lets a stuck or failed tag be published by hand, for example
+    # `gh workflow run release.yml --ref v0.2.2 -f tag=v0.2.2 -f ref=<sha>`.
+    inputs:
+      tag:
+        description: Release tag in v<version> form
+        required: true
+        type: string
+      ref:
+        description: Commit SHA to build and release
+        required: true
+        type: string
   workflow_call:
     inputs:
       tag:
@@ -14,6 +25,16 @@ on:
         description: Commit SHA to build and release
         required: true
         type: string
+    # Environment secrets are not inherited by a called workflow: the caller
+    # must pass them, either by name or with `secrets: inherit`. Declaring them
+    # here makes a caller that forgets fail instead of signing with an empty key.
+    secrets:
+      SKEMER_GPG_PRIVATE_KEY:
+        required: true
+      SKEMER_GPG_PASSPHRASE:
+        required: true
+      SKEMER_GPG_FPR:
+        required: true
 
 permissions:
   contents: read
@@ -145,8 +166,18 @@ jobs:
           merge-multiple: true
       - name: Check the release key
         shell: bash
+        env:
+          SKEMER_GPG_PRIVATE_KEY: ${{ secrets.SKEMER_GPG_PRIVATE_KEY }}
+          SKEMER_GPG_PASSPHRASE: ${{ secrets.SKEMER_GPG_PASSPHRASE }}
+          SKEMER_GPG_FPR: ${{ secrets.SKEMER_GPG_FPR }}
         run: |
           set -euo pipefail
+          for name in SKEMER_GPG_PRIVATE_KEY SKEMER_GPG_PASSPHRASE SKEMER_GPG_FPR; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "The release environment secret ${name} is empty or not set." >&2
+              exit 1
+            fi
+          done
           for file in \
             packaging/keys/skemer-release.gpg \
             packaging/keys/skemer-release.asc \
