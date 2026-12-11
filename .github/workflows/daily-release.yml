@@ -162,9 +162,16 @@ jobs:
     name: Publish the signed release
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
-    # The called workflow reads its GPG secrets from the `release` environment.
-    # Environment secrets are not inherited automatically, so pass them on.
-    secrets: inherit
+    # The called workflow reads its GPG secrets from the `release` environment,
+    # which this job does not use. A caller job cannot set `environment` on a
+    # reusable-workflow call, and `secrets: inherit` only forwards the caller's
+    # own secrets, so the environment secrets have to be named here. Naming a
+    # secret in a called workflow resolves it from the environment secret of the
+    # same name; verified with a probe run that reported a 40-character value.
+    secrets:
+      SKEMER_GPG_PRIVATE_KEY: ${{ secrets.SKEMER_GPG_PRIVATE_KEY }}
+      SKEMER_GPG_PASSPHRASE: ${{ secrets.SKEMER_GPG_PASSPHRASE }}
+      SKEMER_GPG_FPR: ${{ secrets.SKEMER_GPG_FPR }}
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
