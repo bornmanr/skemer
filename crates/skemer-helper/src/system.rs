@@ -604,7 +604,12 @@ impl SystemHandle {
 
         self.alpm
             .trans_init(TransFlag::NONE)
-            .context("start the libalpm transaction")?;
+            .map_err(|error| match error {
+                alpm::Error::HandleLock => anyhow!(
+                    "Another package manager is using the pacman database. Try again when it finishes."
+                ),
+                other => anyhow!(other).context("start the libalpm transaction"),
+            })?;
 
         let result = self
             .alpm
