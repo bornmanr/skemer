@@ -10,8 +10,11 @@ ExecStart=/usr/lib/skemer/skemer-helper
 # pacman needs broad filesystem write access, so ProtectSystem=strict is not
 # possible. Keep the rest of the sandbox conservative, but do not hide /tmp or
 # netlink: pacman hooks and name resolution rely on them.
+# Hide the real home directories behind empty writable tmpfs instances.
+# ProtectHome= makes them read-only, which makes hooks such as systemd-tmpfiles
+# log failures when they adjust /home, /root, or /run/user.
 NoNewPrivileges=yes
-ProtectHome=yes
+TemporaryFileSystem=/home /root /run/user
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 ProtectClock=yes
