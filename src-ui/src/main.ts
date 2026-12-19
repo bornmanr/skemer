@@ -9,6 +9,7 @@ import {
   isTauri,
   loadRepositoryStatus,
   loadSettings,
+  packageIcon,
   packageInfo,
   previewPackages,
   saveSettings,
@@ -69,6 +70,7 @@ interface State {
   searchFocused: boolean;
   selectedPackage: string | null;
   packageDetails: PackageDetails | null;
+  packageIcons: Record<string, string | null>;
   packagePreview: PackagePreview | null;
   packageBusy: boolean;
   repositoryStatus: RepositoryStatus | null;
@@ -99,6 +101,7 @@ const state: State = {
   searchFocused: false,
   selectedPackage: null,
   packageDetails: null,
+  packageIcons: {},
   packagePreview: null,
   packageBusy: false,
   repositoryStatus: null,
@@ -162,13 +165,24 @@ function applySettingsToSelection(settings: Settings): void {
   else state.selected.delete("flatpak-user");
 }
 
+function packageIconHtml(name: string, installed: boolean): string {
+  const source = installed ? state.packageIcons[name] : null;
+  if (source) {
+    return `<span class="pkg-ico installed"><img src="${escapeHtml(source)}" alt=""></span>`;
+  }
+  return `<span class="pkg-ico ${installed ? "installed" : ""}">${iconSvg("all")}</span>`;
+}
+
 function rowHtml(item: UpdateItem, detail: UpdateItem | undefined): string {
   return `
     <button class="row ${detail?.id === item.id ? "selected" : ""}" data-detail="${escapeHtml(item.id)}">
-      <span class="pkg">
-        <span class="badge">${escapeHtml(item.repo)}</span>
-        <span class="pkg-name">${escapeHtml(item.name)}</span>
-        <span class="pkg-summary">${escapeHtml(item.summary)}</span>
+      <span class="pkg-cell">
+        ${packageIconHtml(item.name, true)}
+        <span class="pkg">
+          <span class="badge">${escapeHtml(item.repo)}</span>
+          <span class="pkg-name">${escapeHtml(item.name)}</span>
+          <span class="pkg-summary">${escapeHtml(item.summary)}</span>
+        </span>
       </span>
       <span class="ver"><span>${escapeHtml(item.current_version)}</span><span class="arrow">→</span><span class="new">${escapeHtml(item.new_version)}</span></span>
       <span class="size">${formatBytes(item.download_bytes)}</span>
@@ -190,6 +204,27 @@ function flatpakGroup(
 let renderQueued = false;
 let autoRefreshTimer: number | null = null;
 let searchTimer: number | null = null;
+const iconsLoading = new Set<string>();
+
+async function loadIcons(names: string[]): Promise<void> {
+  const pending = [...new Set(names)].filter(
+    (name) => name.length > 0 && !(name in state.packageIcons) && !iconsLoading.has(name),
+  );
+  if (pending.length === 0) return;
+  for (const name of pending) iconsLoading.add(name);
+  await Promise.all(
+    pending.map(async (name) => {
+      try {
+        state.packageIcons[name] = await packageIcon(name);
+      } catch {
+        state.packageIcons[name] = null;
+      } finally {
+        iconsLoading.delete(name);
+      }
+    }),
+  );
+  scheduleRender();
+}
 
 function scheduleAutoRefresh(): void {
   if (autoRefreshTimer !== null) {
@@ -333,7 +368,10 @@ function updatesView(
             detail
               ? `
                 <div class="eyebrow">Selected package</div>
-                <h2>${escapeHtml(detail.name)}</h2>
+                <div class="details-title">
+                  ${packageIconHtml(detail.name, true)}
+                  <h2>${escapeHtml(detail.name)}</h2>
+                </div>
                 <div class="repo"><span class="badge">${escapeHtml(detail.repo)}</span>${escapeHtml(detail.summary)}</div>
                 <p class="desc">This update moves <b>${escapeHtml(detail.name)}</b> from <code>${escapeHtml(detail.current_version)}</code> to <code>${escapeHtml(detail.new_version)}</code>.</p>
                 <dl class="kv">
@@ -353,13 +391,16 @@ function packageRowHtml(item: PackageHit): string {
   const installed = item.installed_version !== null;
   return `
     <button class="row ${state.selectedPackage === item.name ? "selected" : ""}" data-package="${escapeHtml(item.name)}">
-      <span class="pkg">
-        <span class="pkg-title">
-          <span class="badge ${item.repo === "multilib" ? "multilib" : ""}">${escapeHtml(item.repo)}</span>
-          <span class="pkg-name">${escapeHtml(item.name)}</span>
-          ${installed ? `<span class="chip installed">Installed</span>` : ""}
+      <span class="pkg-cell">
+        ${packageIconHtml(item.name, installed)}
+        <span class="pkg">
+          <span class="pkg-title">
+            <span class="badge ${item.repo === "multilib" ? "multilib" : ""}">${escapeHtml(item.repo)}</span>
+            <span class="pkg-name">${escapeHtml(item.name)}</span>
+            ${installed ? `<span class="chip installed">Installed</span>` : ""}
+          </span>
+          <span class="pkg-summary">${escapeHtml(item.summary)}</span>
         </span>
-        <span class="pkg-summary">${escapeHtml(item.summary)}</span>
       </span>
       <span class="ver">${escapeHtml(item.version)}</span>
       <span class="size">${formatBytes(item.download_bytes)}</span>
@@ -389,7 +430,10 @@ function browseDetailsHtml(): string {
   const action: PackageAction = installed ? "remove" : "install";
   return `
     <div class="eyebrow">${installed ? "Installed package" : "Available package"}</div>
-    <h2>${escapeHtml(details.name)}</h2>
+    <div class="details-title">
+      ${packageIconHtml(details.name, installed)}
+      <h2>${escapeHtml(details.name)}</h2>
+    </div>
     <div class="repo"><span class="badge ${details.repo === "multilib" ? "multilib" : ""}">${escapeHtml(details.repo ?? "local")}</span>${escapeHtml(details.description)}</div>
     <dl class="kv">
       <dt>Version</dt><dd>${escapeHtml(details.version)}</dd>
@@ -793,6 +837,11 @@ async function refresh(): Promise<void> {
   try {
     state.plan = await checkUpdates();
     state.detail = currentDetail()?.id ?? null;
+    void loadIcons(
+      state.plan.items
+        .filter((item) => item.source === "system")
+        .map((item) => item.name),
+    );
   } catch (error) {
     state.error = String(error);
   } finally {
@@ -877,6 +926,11 @@ async function runSearch(): Promise<void> {
     const results = await fetchBrowseResults();
     if (request !== searchRequest) return;
     state.searchResults = results;
+    void loadIcons(
+      results
+        .filter((item) => item.installed_version !== null)
+        .map((item) => item.name),
+    );
     const keep =
       state.selectedPackage !== null &&
       results.some((item) => item.name === state.selectedPackage);
@@ -911,6 +965,9 @@ async function loadPackage(name: string): Promise<void> {
   render();
   try {
     state.packageDetails = await packageInfo(name);
+    if (state.packageDetails.installed_version !== null) {
+      void loadIcons([name]);
+    }
   } catch (error) {
     state.error = String(error);
   }

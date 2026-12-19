@@ -75,6 +75,12 @@ export async function packageInfo(name: string): Promise<PackageDetails> {
   return invoke<PackageDetails>("package_info", { name });
 }
 
+export async function packageIcon(name: string): Promise<string | null> {
+  if (!isTauri) return demoPackageIcon(name);
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string | null>("package_icon", { name });
+}
+
 export async function previewPackages(
   action: PackageAction,
   names: string[],
@@ -275,6 +281,13 @@ function demoSearch(query: string, installedOnly: boolean): PackageHit[] {
       item.summary.toLowerCase().includes(needle)
     );
   }).map((item) => ({ ...item }));
+}
+
+function demoPackageIcon(name: string): string {
+  const label = name.replace(/^lib32-/, "").slice(0, 1).toUpperCase() || "?";
+  const hue = [...name].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 360;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#2a1a16"/><circle cx="24" cy="24" r="16" fill="hsl(${hue} 45% 28%)"/><text x="24" y="31" text-anchor="middle" font-family="sans-serif" font-size="21" font-weight="800" fill="#f5b85f">${label}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
 function demoDetails(name: string): PackageDetails {

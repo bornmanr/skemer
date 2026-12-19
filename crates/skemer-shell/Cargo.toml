@@ -17,6 +17,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.23"
 futures-util = "0.3"
 libc = "0.2"
 serde_json.workspace = true
