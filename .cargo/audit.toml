@@ -1,0 +1,5 @@
+[advisories]
+# RUSTSEC-2024-0429: unsoundness in glib's VariantStrIter iterator impls.
+# glib 0.18 is pulled in by tauri's GTK 3 stack; no fixed 0.18 release exists
+# and the app does not use VariantStrIter. Revisit when tauri moves to gtk 0.20+.
+ignore = ["RUSTSEC-2024-0429"]
