@@ -118,6 +118,14 @@ pub async fn package_info(name: String) -> Result<PackageDetails, String> {
 }
 
 #[tauri::command]
+pub async fn package_icon(name: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || crate::package_icons::resolve(&name))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
 pub async fn preview_packages(
     action: String,
     names: Vec<String>,
