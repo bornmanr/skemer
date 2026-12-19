@@ -243,6 +243,26 @@ const DEMO_PACKAGES: PackageHit[] = [
     summary: "GNU C Library (32-bit)",
     groups: [],
   },
+  {
+    name: "git",
+    repo: "extra",
+    version: "2.56.1-1",
+    installed_version: "2.56.0-1",
+    download_bytes: 8 * 1024 * 1024,
+    installed_bytes: 42 * 1024 * 1024,
+    summary: "Distributed version control system",
+    groups: [],
+  },
+  {
+    name: "code",
+    repo: "extra",
+    version: "1.106.0-1",
+    installed_version: null,
+    download_bytes: 118 * 1024 * 1024,
+    installed_bytes: 390 * 1024 * 1024,
+    summary: "Code editing and development environment",
+    groups: [],
+  },
 ];
 
 function demoSearch(query: string, installedOnly: boolean): PackageHit[] {

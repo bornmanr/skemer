@@ -1,4 +1,5 @@
 import "./style.css";
+import skemerIconUrl from "./assets/skemer.svg";
 import {
   applyPackages,
   applyUpdates,
@@ -30,6 +31,16 @@ import {
   type UpdatePlan,
   type UpdateSource,
 } from "./types";
+import {
+  CATEGORIES,
+  FEATURED_PACKAGES,
+  LANDING_CATEGORY_IDS,
+  categoryById,
+  mergePackageHits,
+  pickFeaturedHits,
+  type CategoryId,
+} from "./browse";
+import { iconSvg } from "./icons";
 
 type ActiveTab = "system" | "flatpak";
 type View = "updates" | "browse";
@@ -52,6 +63,7 @@ interface State {
   operationTitle: string;
   log: string[];
   searchQuery: string;
+  browseCategory: CategoryId;
   searchResults: PackageHit[];
   searchLoading: boolean;
   searchFocused: boolean;
@@ -81,6 +93,7 @@ const state: State = {
   operationTitle: "Updating the system",
   log: [],
   searchQuery: "",
+  browseCategory: "featured",
   searchResults: [],
   searchLoading: false,
   searchFocused: false,
@@ -398,27 +411,66 @@ function browseDetailsHtml(): string {
 
 function browseView(): string {
   const results = state.searchResults;
+  const query = state.searchQuery.trim();
+  const category = categoryById(state.browseCategory);
+  const discovery = !query && category.id === "featured";
+  const loading = `<div class="empty"><strong>Searching…</strong></div>`;
   const empty = state.searchLoading
-    ? `<div class="empty"><strong>Searching…</strong></div>`
-    : state.searchQuery.trim()
+    ? loading
+    : query
       ? `<div class="empty"><strong>Not in the official repositories</strong>AUR and Flatpak apps are not available here.</div>`
-      : `<div class="empty"><strong>Search the official repositories</strong>AUR and Flatpak apps are not available here.</div>`;
+      : category.id === "featured"
+        ? `<div class="empty"><strong>Nothing featured yet</strong>Search the official repositories or pick a category.</div>`
+        : category.installedOnly
+          ? `<div class="empty"><strong>No installed packages found</strong>Installed official packages will appear here.</div>`
+          : `<div class="empty"><strong>No ${escapeHtml(category.label.toLowerCase())} packages found</strong>Try another category or search by name.</div>`;
+
+  const categoryStrip = CATEGORIES.filter((entry) => entry.id !== "installed")
+    .map((entry) => {
+      const active = !query && entry.id === state.browseCategory;
+      return `<button class="category-pill ${active ? "active" : ""}" data-category="${entry.id}">${iconSvg(entry.icon)}<span>${escapeHtml(entry.label)}</span></button>`;
+    })
+    .join("");
+  const installedActive = !query && category.id === "installed";
+
+  const categoryGrid = LANDING_CATEGORY_IDS.map((id) => {
+    const entry = categoryById(id);
+    return `
+      <button class="category-card" data-category="${entry.id}" title="${escapeHtml(entry.blurb)}">
+        <span class="category-ico">${iconSvg(entry.icon)}</span>
+        <span class="category-name">${escapeHtml(entry.label)}</span>
+      </button>`;
+  }).join("");
+
+  const listBody = discovery
+    ? `
+      <div class="list">
+        <div class="category-grid">${categoryGrid}</div>
+        <div class="group-head discovery-head">${iconSvg("featured")} Featured</div>
+        ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
+      </div>`
+    : `
+      <div class="list-head browse-head">
+        <span>Package</span>
+        <span>Version</span>
+        <span class="right">Size</span>
+      </div>
+      <div class="list">
+        ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
+      </div>`;
 
   return `
+      <nav class="category-strip" aria-label="Package categories">
+        ${categoryStrip}
+      </nav>
       <section class="workspace">
         <div class="panel list-panel">
           <div class="search-bar">
             <input id="package-search" type="search" placeholder="Search the official repositories" value="${escapeHtml(state.searchQuery)}" autocomplete="off" spellcheck="false">
+            <button class="installed-toggle ${installedActive ? "active" : ""}" data-category="installed" title="Only show installed packages">${iconSvg("installed")}<span>Installed</span></button>
             <span class="muted">${state.searchLoading ? "Searching…" : `${results.length} shown`}</span>
           </div>
-          <div class="list-head browse-head">
-            <span>Package</span>
-            <span>Version</span>
-            <span class="right">Size</span>
-          </div>
-          <div class="list">
-            ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
-          </div>
+          ${listBody}
         </div>
 
         <aside class="panel details">
@@ -557,17 +609,20 @@ function render(): void {
   app.innerHTML = `
     <div class="app">
       <header class="header">
-        <div>
-          <h1>Skemer</h1>
-          <p>${browse ? "Official repositories" : state.plan ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>` : "Veldmuis updater"}</p>
+        <div class="header-title">
+          <img class="brand-mark" src="${skemerIconUrl}" alt="" width="40" height="40">
+          <div>
+            <h1>Skemer</h1>
+            <p>${browse ? "Official repositories" : state.plan ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>` : "Veldmuis updater"}</p>
+          </div>
         </div>
         <div class="header-actions">
           <div class="mode-switch">
-            <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>Updates</button>
-            <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>Browse</button>
+            <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>${iconSvg("updates")}Updates</button>
+            <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>${iconSvg("categories")}Browse</button>
           </div>
-          <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>Settings</button>
-          ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${state.loading ? "Checking…" : "Check for updates"}</button>`}
+          <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>${iconSvg("system")}Settings</button>
+          ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${iconSvg("updates")}${state.loading ? "Checking…" : "Check for updates"}</button>`}
         </div>
       </header>
 
@@ -639,6 +694,20 @@ function wire(): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-category]").forEach((element) => {
+    element.addEventListener("click", () => {
+      const id = element.dataset.category as CategoryId;
+      if (!CATEGORIES.some((entry) => entry.id === id)) return;
+      if (state.browseCategory === id && !state.searchQuery.trim()) return;
+      state.browseCategory = id;
+      state.searchQuery = "";
+      state.searchFocused = false;
+      state.error = null;
+      state.notice = null;
+      void runSearch();
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-tab]").forEach((element) => {
     element.addEventListener("click", () => {
       state.active = element.dataset.tab as ActiveTab;
@@ -672,6 +741,7 @@ function wire(): void {
   });
   search?.addEventListener("input", () => {
     state.searchQuery = search.value;
+    if (state.searchQuery.trim()) state.browseCategory = "all";
     if (searchTimer !== null) window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => {
       searchTimer = null;
@@ -770,11 +840,33 @@ async function cancel(): Promise<void> {
   }
 }
 
+let searchRequest = 0;
+
+async function fetchBrowseResults(): Promise<PackageHit[]> {
+  const query = state.searchQuery.trim();
+  if (query) return searchPackages(state.searchQuery);
+  const category = categoryById(state.browseCategory);
+  if (category.id === "featured") {
+    const groups = await Promise.all(
+      FEATURED_PACKAGES.map((name) => searchPackages(name)),
+    );
+    return pickFeaturedHits(groups);
+  }
+  if (category.installedOnly) return searchPackages("", true);
+  if (category.keywords.length === 0) return searchPackages("");
+  const groups = await Promise.all(
+    category.keywords.map((keyword) => searchPackages(keyword)),
+  );
+  return mergePackageHits(groups);
+}
+
 async function runSearch(): Promise<void> {
+  const request = ++searchRequest;
   state.searchLoading = true;
   render();
   try {
-    const results = await searchPackages(state.searchQuery);
+    const results = await fetchBrowseResults();
+    if (request !== searchRequest) return;
     state.searchResults = results;
     const keep =
       state.selectedPackage !== null &&
@@ -784,17 +876,23 @@ async function runSearch(): Promise<void> {
       state.packageDetails = null;
       if (state.selectedPackage) {
         try {
-          state.packageDetails = await packageInfo(state.selectedPackage);
+          const details = await packageInfo(state.selectedPackage);
+          if (request !== searchRequest) return;
+          state.packageDetails = details;
         } catch (error) {
+          if (request !== searchRequest) return;
           state.error = String(error);
         }
       }
     }
   } catch (error) {
+    if (request !== searchRequest) return;
     state.error = String(error);
   } finally {
-    state.searchLoading = false;
-    render();
+    if (request === searchRequest) {
+      state.searchLoading = false;
+      render();
+    }
   }
 }
 
