@@ -605,6 +605,14 @@ function render(): void {
   const reboot = selected.some((item) => item.reboot_suggested);
   const detail = currentDetail();
   const browse = state.view === "browse";
+  const settings = state.settingsOpen && !state.applying;
+  const subtitle = settings
+    ? "Updates, repositories and notifications"
+    : browse
+      ? "Official repositories"
+      : state.plan
+        ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>`
+        : "Veldmuis updater";
 
   app.innerHTML = `
     <div class="app">
@@ -613,17 +621,21 @@ function render(): void {
           <img class="brand-mark" src="${skemerIconUrl}" alt="" width="40" height="40">
           <div>
             <h1>Skemer</h1>
-            <p>${browse ? "Official repositories" : state.plan ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>` : "Veldmuis updater"}</p>
+            <p>${subtitle}</p>
           </div>
         </div>
-        <div class="header-actions">
-          <div class="mode-switch">
-            <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>${iconSvg("updates")}Updates</button>
-            <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>${iconSvg("categories")}Browse</button>
-          </div>
-          <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>${iconSvg("system")}Settings</button>
-          ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${iconSvg("updates")}${state.loading ? "Checking…" : "Check for updates"}</button>`}
-        </div>
+        ${
+          settings
+            ? ""
+            : `<div class="header-actions">
+                <div class="mode-switch">
+                  <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>${iconSvg("updates")}Updates</button>
+                  <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>${iconSvg("categories")}Browse</button>
+                </div>
+                <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>${iconSvg("system")}Settings</button>
+                ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${iconSvg("updates")}${state.loading ? "Checking…" : "Check for updates"}</button>`}
+              </div>`
+        }
       </header>
 
       ${state.error ? `<div class="banner error">${escapeHtml(state.error)}</div>` : ""}
@@ -632,18 +644,15 @@ function render(): void {
         .map((warning) => `<div class="banner warning">${escapeHtml(warning)}</div>`)
         .join("")}
 
-      ${state.applying ? "" : browse ? browseView() : updatesView(selected, total, reboot, detail)}
-
-      ${state.applying ? progressView() : ""}
+      ${state.applying ? progressView() : settings ? settingsView() : browse ? browseView() : updatesView(selected, total, reboot, detail)}
 
       <footer class="footer">
         <span class="muted">${isTauri ? "Skemer is running natively." : "Browser preview with sample data."}</span>
         <span class="spacer"></span>
-        <span class="muted">${browse ? `${state.searchResults.length} packages` : state.plan ? `${state.plan.items.length} total updates` : "No plan yet"}</span>
+        <span class="muted">${settings ? "Settings" : browse ? `${state.searchResults.length} packages` : state.plan ? `${state.plan.items.length} total updates` : "No plan yet"}</span>
       </footer>
 
       ${state.packagePreview && !state.applying ? previewView() : ""}
-      ${state.settingsOpen && !state.applying ? settingsView() : ""}
     </div>`;
 
   wire();

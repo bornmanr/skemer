@@ -517,10 +517,15 @@ input {
 }
 
 .settings {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   padding: 16px;
   gap: 9px;
   display: flex;
   flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: #4a2e24 #1a100e;
 }
 
 .settings h2 {
@@ -580,7 +585,9 @@ input {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
 }
 
 @media (max-width: 860px) {
