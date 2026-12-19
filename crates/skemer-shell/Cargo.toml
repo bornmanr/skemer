@@ -22,7 +22,6 @@ libc = "0.2"
 serde_json.workspace = true
 skemer-core = { path = "../skemer-core" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 tokio.workspace = true

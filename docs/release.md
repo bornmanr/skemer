@@ -121,16 +121,20 @@ dispatched manually from `main`.
   bumping anything.
 - Otherwise it bumps the patch version, or uses a higher version already
   declared in `tauri.conf.json` for a deliberate minor or major bump.
-- It updates `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, and the frontend
-  package files, commits `chore: release X.Y.Z`, pushes `main`, tags `vX.Y.Z`,
-  and calls the reusable `release` workflow for that commit.
+- When `main` has a new version bump to make, it commits the version files on
+  `chore/release-X.Y.Z` and opens a pull request with the fine-grained PAT in
+  the `SKEMER_SYNC_TOKEN` repository secret (Contents and Pull requests read and
+  write). The PAT is required because pull requests created with
+  `GITHUB_TOKEN` do not trigger CI. The pull request goes through the normal
+  required checks and is merged by a maintainer.
+- After the bump pull request is merged, the next Daily Release run sees that
+  `main` already declares a higher version than the latest tag. It tags that
+  commit `vX.Y.Z` and calls the reusable `release` workflow for it.
+- Publishing runs in the protected `release` environment, which requires a
+  maintainer approval.
 - The tag push uses `GITHUB_TOKEN`, which does not start another workflow run,
   so the daily workflow calls `release` directly instead of relying on the tag
   trigger. Manual tags still trigger `release` normally.
-
-The bot commits to `main`. If branch protection is added, allow the Actions bot
-to push, or change the workflow to open a bump pull request. The daily commit
-does not trigger CI; the release build is its verification gate.
 
 To cut the next release immediately, merge any pending changes and run
 **Actions → Daily Release → Run workflow** from `main`.

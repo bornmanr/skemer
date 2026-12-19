@@ -9,7 +9,11 @@ use skemer_core::paths;
 pub fn apply(enabled: bool) -> Result<()> {
     let path = paths::autostart_file().context("no XDG config directory is available")?;
     let executable = if enabled {
-        Some(std::env::current_exe().context("find the Skemer executable")?)
+        let executable = std::env::current_exe().context("find the Skemer executable")?;
+        if executable.to_string_lossy().contains(['\n', '\r']) {
+            anyhow::bail!("the Skemer executable path contains an unsupported newline");
+        }
+        Some(executable)
     } else {
         None
     };
@@ -29,8 +33,16 @@ fn apply_at(path: &Path, enabled: bool, executable: Option<&Path>) -> Result<()>
         hidden_entry()
     };
 
-    fs::write(path, contents)
-        .with_context(|| format!("write autostart file {}", path.display()))?;
+    let temporary = path.with_file_name(format!(".skemer-autostart-{}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut file = fs::File::create(&temporary)
+            .with_context(|| format!("create autostart file {}", temporary.display()))?;
+        file.write_all(contents.as_bytes())
+            .with_context(|| format!("write autostart file {}", temporary.display()))?;
+    }
+    fs::rename(&temporary, path)
+        .with_context(|| format!("replace autostart file {}", path.display()))?;
     Ok(())
 }
 
@@ -40,12 +52,29 @@ fn desktop_entry(executable: &str) -> String {
          Type=Application\n\
          Name=Skemer\n\
          Comment=Check for Veldmuis and Flatpak updates\n\
-         Exec=\"{executable}\" --tray\n\
+         Exec=\"{}\" --tray\n\
          Icon=skemer\n\
          Terminal=false\n\
          NoDisplay=true\n\
-         X-GNOME-Autostart-enabled=true\n"
+         X-GNOME-Autostart-enabled=true\n",
+        escape_exec(executable)
     )
+}
+
+/// Quote an executable path for the desktop-entry Exec key. Newlines are
+/// rejected by the caller before this point.
+fn escape_exec(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' | '"' | '`' | '$' => {
+                escaped.push('\\');
+                escaped.push(character);
+            }
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 fn hidden_entry() -> String {
@@ -71,6 +100,12 @@ mod tests {
         assert!(entry.contains("Exec=\"/usr/bin/skemer\" --tray"));
         assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
         assert!(!entry.contains("Hidden=true"));
+    }
+
+    #[test]
+    fn escapes_exec_path_characters() {
+        let entry = desktop_entry("/tmp/weird \"path\" $HOME");
+        assert!(entry.contains("Exec=\"/tmp/weird \\\"path\\\" \\$HOME\" --tray"));
     }
 
     #[test]

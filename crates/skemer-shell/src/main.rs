@@ -25,7 +25,6 @@ fn main() {
     let mut builder = tauri::Builder::default()
         .manage(state::AppState::new(settings))
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::check_updates,
             commands::prepare_holds,

@@ -19,13 +19,17 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git nodejs npm rust \
+            git nodejs npm rust gitleaks \
             webkit2gtk-4.1 gtk3 libayatana-appindicator
 
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Scan git history for secrets
+        run: gitleaks git . --no-banner --redact --exit-code 1
 
       - name: Check the pinned libalpm soname
         shell: bash
@@ -48,14 +52,22 @@ jobs:
           npm ci --prefix src-ui
           npm run build --prefix src-ui
 
+      - name: Audit frontend dependencies
+        run: npm audit --prefix src-ui --audit-level=high
+
       - name: Rust format
         run: cargo fmt --all -- --check
 
       - name: Rust clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
+
+      - name: Audit Rust dependencies
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
 
       - name: Frontend tests
         run: npm test --prefix src-ui

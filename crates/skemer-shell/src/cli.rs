@@ -115,7 +115,7 @@ fn run_update(arguments: Vec<String>) {
     };
 
     let mut command = std::process::Command::new("pacman");
-    command.arg("-Syu");
+    command.arg("-Syu").env("LC_ALL", "C");
     if !holds.is_empty() {
         command.arg("--ignore").arg(holds.join(","));
     }
@@ -140,8 +140,17 @@ fn parse_holds(arguments: &[String]) -> Result<Vec<String>, String> {
                 let Some(package) = arguments.get(index) else {
                     return Err("--hold needs a package name".to_string());
                 };
+                if !skemer_core::packages::is_valid_name(package) {
+                    return Err(format!("not a valid package name to hold: {package}"));
+                }
                 if !holds.iter().any(|hold| hold == package) {
                     holds.push(package.clone());
+                }
+                if holds.len() > skemer_core::packages::MAX_HOLDS {
+                    return Err(format!(
+                        "at most {} packages can be held at once",
+                        skemer_core::packages::MAX_HOLDS
+                    ));
                 }
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -213,6 +222,13 @@ mod tests {
     #[test]
     fn hold_without_a_value_is_an_error() {
         assert!(parse_holds(&["--hold".to_string()]).is_err());
+    }
+
+    #[test]
+    fn invalid_holds_are_rejected() {
+        assert!(parse_holds(&["--hold".to_string(), "-Syu".to_string()]).is_err());
+        assert!(parse_holds(&["--hold".to_string(), "a,b".to_string()]).is_err());
+        assert!(parse_holds(&["--hold".to_string(), "a*".to_string()]).is_err());
     }
 
     #[test]

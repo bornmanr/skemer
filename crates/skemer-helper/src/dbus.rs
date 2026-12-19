@@ -1,21 +1,31 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use serde::de::DeserializeOwned;
 use skemer_core::models::{
     ApplyOutcome, ApplyRequest, PackageOutcome, PackageQuery, PackageRequest, UpdateSource,
 };
-use skemer_core::CancelHandle;
-use tokio::sync::mpsc;
+use skemer_core::{packages, CancelHandle};
+use tokio::sync::{mpsc, Semaphore};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{connection, fdo, interface, Connection};
 
 use crate::{polkit, system};
 
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const MAX_READ_OPERATIONS: usize = 4;
+const MAX_PACKAGE_NAME_LEN: usize = 128;
+const MAX_SEARCH_QUERY_LEN: usize = 256;
+const MAX_REPO_FILTER_LEN: usize = 64;
+
 pub struct SkemerService {
     /// One libalpm transaction at a time. The lock covers check, hold
     /// validation, and apply so callers cannot race on the pacman database.
     transaction_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Bounds concurrent read-only database work so an unprivileged local user
+    /// cannot exhaust memory or CPU with parallel searches.
+    read_slots: Arc<Semaphore>,
     /// The running apply, if any.
     running: Arc<Mutex<Option<RunningJob>>>,
 }
@@ -29,6 +39,7 @@ impl Default for SkemerService {
     fn default() -> Self {
         Self {
             transaction_lock: Arc::new(tokio::sync::Mutex::new(())),
+            read_slots: Arc::new(Semaphore::new(MAX_READ_OPERATIONS)),
             running: Arc::new(Mutex::new(None)),
         }
     }
@@ -51,9 +62,32 @@ impl Drop for RunningGuard {
 #[interface(name = "org.veldmuislinux.skemer")]
 impl SkemerService {
     /// Read-only plan. Allowed for local users and must never apply anything.
-    async fn check(&self) -> Result<String, fdo::Error> {
+    /// Refreshing the sync databases is a separate polkit action: active local
+    /// sessions are allowed without a prompt; other callers fall back to the
+    /// cached databases.
+    async fn check(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<String, fdo::Error> {
+        let sender = header
+            .sender()
+            .map(ToString::to_string)
+            .ok_or_else(|| fdo::Error::Failed("missing D-Bus sender".to_string()))?;
+        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
+        let allow_refresh =
+            polkit::check(connection, &sender, polkit::REFRESH_DATABASES_ACTION, false)
+                .await
+                .unwrap_or(false);
+        tracing::info!(
+            target: "audit",
+            action = "check",
+            uid,
+            refresh_authorized = allow_refresh,
+            "read-only plan requested"
+        );
         let _guard = self.transaction_lock.lock().await;
-        let plan = tokio::task::spawn_blocking(system::check)
+        let plan = tokio::task::spawn_blocking(move || system::check_with_refresh(allow_refresh))
             .await
             .map_err(failed)?
             .map_err(failed)?;
@@ -63,8 +97,8 @@ impl SkemerService {
     /// Validate a proposed hold set with libalpm. This is read-only; the UI
     /// calls it before offering "hold and retry".
     async fn prepare(&self, request: String) -> Result<String, fdo::Error> {
-        let request: ApplyRequest = serde_json::from_str(&request)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let request: ApplyRequest = parse_request(&request)?;
+        packages::validate_holds(&request.holds).map_err(fdo::Error::InvalidArgs)?;
         let _guard = self.transaction_lock.lock().await;
         let decision = tokio::task::spawn_blocking(move || system::prepare(&request.holds))
             .await
@@ -83,17 +117,26 @@ impl SkemerService {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         request: String,
     ) -> Result<String, fdo::Error> {
-        let request: ApplyRequest = serde_json::from_str(&request)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let request: ApplyRequest = parse_request(&request)?;
+        packages::validate_holds(&request.holds).map_err(fdo::Error::InvalidArgs)?;
         let sender = header
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("missing D-Bus sender".to_string()))?;
 
+        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
         polkit::authorize(connection, &sender, polkit::APPLY_ACTION)
             .await
             .map_err(failed)?;
-        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
+        tracing::info!(
+            target: "audit",
+            action = "apply",
+            uid,
+            sources = ?request.sources,
+            holds = ?request.holds,
+            result = "authorized",
+            "privileged action authorized"
+        );
 
         // Register the cancel handle before waiting for the transaction lock so
         // a second apply is rejected immediately.
@@ -159,8 +202,8 @@ impl SkemerService {
         let result = system::apply_streaming(
             &request,
             reboot_suggested,
-            "pacman",
-            "flatpak",
+            system::PACMAN_BIN,
+            system::FLATPAK_BIN,
             events_tx,
             cancel,
         )
@@ -182,13 +225,23 @@ impl SkemerService {
             },
         };
 
+        tracing::info!(
+            target: "audit",
+            action = "apply",
+            uid,
+            success = outcome.success,
+            cancelled = outcome.cancelled,
+            error = ?outcome.error,
+            "privileged action finished"
+        );
         serde_json::to_string(&outcome).map_err(failed)
     }
 
     /// Search the enabled official repositories. Read-only.
     async fn search_packages(&self, request: String) -> Result<String, fdo::Error> {
-        let request: PackageQuery = serde_json::from_str(&request)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let request: PackageQuery = parse_request(&request)?;
+        validate_query(&request)?;
+        let _permit = self.read_slots.acquire().await.map_err(failed)?;
         let hits = tokio::task::spawn_blocking(move || system::search(&request))
             .await
             .map_err(failed)?
@@ -198,6 +251,12 @@ impl SkemerService {
 
     /// Full metadata for one package. Read-only.
     async fn package_info(&self, name: String) -> Result<String, fdo::Error> {
+        if name.len() > MAX_PACKAGE_NAME_LEN || !packages::is_valid_name(&name) {
+            return Err(fdo::Error::InvalidArgs(
+                "not a valid package name".to_string(),
+            ));
+        }
+        let _permit = self.read_slots.acquire().await.map_err(failed)?;
         let details = tokio::task::spawn_blocking(move || system::details(&name))
             .await
             .map_err(failed)?
@@ -208,8 +267,8 @@ impl SkemerService {
     /// Resolve an install or removal without changing anything. Read-only, but
     /// serialized with updates so it cannot race a transaction.
     async fn preview_packages(&self, request: String) -> Result<String, fdo::Error> {
-        let request: PackageRequest = serde_json::from_str(&request)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let request: PackageRequest = parse_request(&request)?;
+        packages::validate_names(&request.names).map_err(fdo::Error::InvalidArgs)?;
         let _guard = self.transaction_lock.lock().await;
         let preview = tokio::task::spawn_blocking(move || system::preview(&request))
             .await
@@ -228,17 +287,26 @@ impl SkemerService {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
         request: String,
     ) -> Result<String, fdo::Error> {
-        let request: PackageRequest = serde_json::from_str(&request)
-            .map_err(|error| fdo::Error::InvalidArgs(error.to_string()))?;
+        let request: PackageRequest = parse_request(&request)?;
+        packages::validate_names(&request.names).map_err(fdo::Error::InvalidArgs)?;
         let sender = header
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("missing D-Bus sender".to_string()))?;
 
+        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
         polkit::authorize(connection, &sender, polkit::MANAGE_PACKAGES_ACTION)
             .await
             .map_err(failed)?;
-        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
+        tracing::info!(
+            target: "audit",
+            action = "apply_packages",
+            uid,
+            package_action = ?request.action,
+            names = ?request.names,
+            result = "authorized",
+            "privileged action authorized"
+        );
 
         let cancel = CancelHandle::default();
         {
@@ -293,11 +361,22 @@ impl SkemerService {
             },
         };
 
+        tracing::info!(
+            target: "audit",
+            action = "apply_packages",
+            uid,
+            package_action = ?outcome.action,
+            success = outcome.success,
+            cancelled = outcome.cancelled,
+            error = ?outcome.error,
+            "privileged action finished"
+        );
         serde_json::to_string(&outcome).map_err(failed)
     }
 
     /// Effective repository and pacman option state. Read-only.
     async fn repository_status(&self) -> Result<String, fdo::Error> {
+        let _permit = self.read_slots.acquire().await.map_err(failed)?;
         let status = tokio::task::spawn_blocking(system::repository_status)
             .await
             .map_err(failed)?
@@ -317,15 +396,34 @@ impl SkemerService {
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("missing D-Bus sender".to_string()))?;
+        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
         polkit::authorize(connection, &sender, polkit::MANAGE_REPOSITORIES_ACTION)
             .await
             .map_err(failed)?;
+        tracing::info!(
+            target: "audit",
+            action = "set_repository",
+            uid,
+            repository = %name,
+            enabled,
+            result = "authorized",
+            "privileged action authorized"
+        );
 
         let _guard = self.transaction_lock.lock().await;
-        let status = tokio::task::spawn_blocking(move || system::set_repository(&name, enabled))
+        let result = tokio::task::spawn_blocking(move || system::set_repository(&name, enabled))
             .await
             .map_err(failed)?
-            .map_err(failed)?;
+            .map_err(failed);
+        tracing::info!(
+            target: "audit",
+            action = "set_repository",
+            uid,
+            success = result.is_ok(),
+            error = ?result.as_ref().err().map(ToString::to_string),
+            "privileged action finished"
+        );
+        let status = result?;
         serde_json::to_string(&status).map_err(failed)
     }
 
@@ -341,6 +439,7 @@ impl SkemerService {
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("missing D-Bus sender".to_string()))?;
+        let uid = connection_uid(connection, &sender).await.map_err(failed)?;
         polkit::authorize(connection, &sender, polkit::MANAGE_REPOSITORIES_ACTION)
             .await
             .map_err(failed)?;
@@ -355,11 +454,30 @@ impl SkemerService {
             fdo::Error::InvalidArgs("ParallelDownloads must be a number".to_string())
         })?;
 
+        tracing::info!(
+            target: "audit",
+            action = "set_pacman_option",
+            uid,
+            option = %option,
+            value,
+            result = "authorized",
+            "privileged action authorized"
+        );
+
         let _guard = self.transaction_lock.lock().await;
-        let status = tokio::task::spawn_blocking(move || system::set_parallel_downloads(value))
+        let result = tokio::task::spawn_blocking(move || system::set_parallel_downloads(value))
             .await
             .map_err(failed)?
-            .map_err(failed)?;
+            .map_err(failed);
+        tracing::info!(
+            target: "audit",
+            action = "set_pacman_option",
+            uid,
+            success = result.is_ok(),
+            error = ?result.as_ref().err().map(ToString::to_string),
+            "privileged action finished"
+        );
+        let status = result?;
         serde_json::to_string(&status).map_err(failed)
     }
 
@@ -417,6 +535,36 @@ impl SkemerService {
     /// One line of pacman output.
     #[zbus(signal)]
     async fn log_line(emitter: SignalEmitter<'_>, line: String) -> zbus::Result<()>;
+}
+
+fn parse_request<T: DeserializeOwned>(raw: &str) -> Result<T, fdo::Error> {
+    if raw.len() > MAX_REQUEST_BYTES {
+        return Err(fdo::Error::InvalidArgs(
+            "request is larger than the allowed limit".to_string(),
+        ));
+    }
+    serde_json::from_str(raw).map_err(|error| fdo::Error::InvalidArgs(error.to_string()))
+}
+
+fn validate_query(request: &PackageQuery) -> Result<(), fdo::Error> {
+    if request.query.len() > MAX_SEARCH_QUERY_LEN {
+        return Err(fdo::Error::InvalidArgs(
+            "search query is too long".to_string(),
+        ));
+    }
+    if let Some(repo) = &request.repo {
+        if repo.len() > MAX_REPO_FILTER_LEN
+            || (!repo.is_empty()
+                && !repo
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        {
+            return Err(fdo::Error::InvalidArgs(
+                "not a valid repository name".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn connection_uid(connection: &Connection, sender: &str) -> Result<u32, zbus::Error> {

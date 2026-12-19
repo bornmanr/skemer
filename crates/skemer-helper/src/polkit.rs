@@ -5,6 +5,7 @@ use zbus::zvariant::Value;
 use zbus::Connection;
 
 pub const APPLY_ACTION: &str = "org.veldmuislinux.skemer.apply";
+pub const REFRESH_DATABASES_ACTION: &str = "org.veldmuislinux.skemer.refresh-databases";
 pub const MANAGE_PACKAGES_ACTION: &str = "org.veldmuislinux.skemer.manage-packages";
 pub const MANAGE_REPOSITORIES_ACTION: &str = "org.veldmuislinux.skemer.manage-repositories";
 
