@@ -6,15 +6,39 @@ Documentation=https://github.com/bornmanr/skemer
 Type=dbus
 BusName=org.veldmuislinux.skemer
 ExecStart=/usr/lib/skemer/skemer-helper
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LC_ALL=C
+UMask=0022
 
-# pacman needs broad filesystem write access, so ProtectSystem=strict is not
-# possible. Keep the rest of the sandbox conservative, but do not hide /tmp or
-# netlink: pacman hooks and name resolution rely on them.
-NoNewPrivileges=yes
+# State lives under /var/lib/skemer (backups, mode 0700).
+StateDirectory=skemer
+StateDirectoryMode=0700
+
+# pacman needs to write package files and its database, so /etc, /usr and /var
+# stay writable; the rest of the filesystem is read-only. /home is hidden from
+# the helper so pacman hooks cannot touch user files.
+ProtectSystem=strict
+ReadWritePaths=/etc /usr /var
+ReadWritePaths=-/boot -/efi -/opt -/srv
 ProtectHome=yes
+
+NoNewPrivileges=yes
 ProtectKernelTunables=yes
+ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+
+# Drop capabilities a package manager or its hooks never need while keeping the
+# filesystem ownership capabilities pacman uses when unpacking packages.
+CapabilityBoundingSet=~CAP_SYS_PTRACE CAP_SYS_MODULE CAP_SYS_RAWIO CAP_SYS_BOOT CAP_SYS_TIME CAP_SYSLOG CAP_BPF CAP_PERFMON CAP_AUDIT_CONTROL CAP_AUDIT_WRITE CAP_MAC_ADMIN CAP_MAC_OVERRIDE CAP_SETPCAP CAP_WAKE_ALARM CAP_BLOCK_SUSPEND
+
+# Keep /tmp and netlink visible: pacman hooks and name resolution rely on them.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]

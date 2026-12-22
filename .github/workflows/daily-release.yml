@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: skemer-daily-release
@@ -36,9 +36,15 @@ jobs:
         id: version
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.SKEMER_SYNC_TOKEN }}
         run: |
           set -euo pipefail
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "The SKEMER_SYNC_TOKEN secret is not set; cannot open the release pull request." >&2
+            echo "Create a fine-grained PAT with Contents and Pull requests read/write access and store it as the SKEMER_SYNC_TOKEN repository secret." >&2
+            exit 1
+          fi
 
           git fetch --force --tags origin '+refs/heads/main:refs/remotes/origin/main'
           git config user.name "github-actions[bot]"
@@ -145,18 +151,38 @@ jobs:
             src-ui/package.json src-ui/package-lock.json
 
           if git diff --cached --quiet; then
+            # main already carries the declared version (for example after the
+            # release pull request was merged). Tag and publish this commit.
             echo "The version files already say ${version}; tagging this commit."
-          else
-            git commit -m "chore: release ${version}"
+            release_ref="$(git rev-parse HEAD)"
+            git tag -a "${tag}" -m "Skemer ${version}"
+            git push origin "refs/tags/${tag}"
+            echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+            echo "ref=${release_ref}" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
 
-          release_ref="$(git rev-parse HEAD)"
-          git tag -a "${tag}" -m "Skemer ${version}"
-          git push origin HEAD:main
-          git push origin "${tag}"
+          # Open a reviewed release pull request instead of pushing straight to
+          # main. The PAT is required because pull requests created with
+          # GITHUB_TOKEN do not trigger the CI workflow.
+          branch="chore/release-${version}"
+          git commit -m "chore: release ${version}"
 
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "ref=${release_ref}" >> "${GITHUB_OUTPUT}"
+          if gh pr list --repo "${GITHUB_REPOSITORY}" --head "${branch}" --state open \
+            --json number --jq 'length' | grep -Eq '^[1-9]'; then
+            echo "A pull request for ${branch} is already open; leaving it in place."
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          git push origin "HEAD:refs/heads/${branch}"
+          gh pr create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --base main \
+            --head "${branch}" \
+            --title "chore: release ${version}" \
+            --body "Bump the version to ${version} for the next signed release. Merging this pull request lets the next Daily Release run tag and publish it."
+          echo "skip=true" >> "${GITHUB_OUTPUT}"
 
   publish:
     name: Publish the signed release
