@@ -1,4 +1,5 @@
 import "./style.css";
+import skemerIconUrl from "./assets/skemer.svg";
 import {
   applyPackages,
   applyUpdates,
@@ -8,6 +9,7 @@ import {
   isTauri,
   loadRepositoryStatus,
   loadSettings,
+  packageIcon,
   packageInfo,
   previewPackages,
   saveSettings,
@@ -30,6 +32,16 @@ import {
   type UpdatePlan,
   type UpdateSource,
 } from "./types";
+import {
+  CATEGORIES,
+  FEATURED_PACKAGES,
+  LANDING_CATEGORY_IDS,
+  categoryById,
+  mergePackageHits,
+  pickFeaturedHits,
+  type CategoryId,
+} from "./browse";
+import { iconSvg } from "./icons";
 
 type ActiveTab = "system" | "flatpak";
 type View = "updates" | "browse";
@@ -52,11 +64,13 @@ interface State {
   operationTitle: string;
   log: string[];
   searchQuery: string;
+  browseCategory: CategoryId;
   searchResults: PackageHit[];
   searchLoading: boolean;
   searchFocused: boolean;
   selectedPackage: string | null;
   packageDetails: PackageDetails | null;
+  packageIcons: Record<string, string | null>;
   packagePreview: PackagePreview | null;
   packageBusy: boolean;
   repositoryStatus: RepositoryStatus | null;
@@ -81,11 +95,13 @@ const state: State = {
   operationTitle: "Updating the system",
   log: [],
   searchQuery: "",
+  browseCategory: "featured",
   searchResults: [],
   searchLoading: false,
   searchFocused: false,
   selectedPackage: null,
   packageDetails: null,
+  packageIcons: {},
   packagePreview: null,
   packageBusy: false,
   repositoryStatus: null,
@@ -149,13 +165,24 @@ function applySettingsToSelection(settings: Settings): void {
   else state.selected.delete("flatpak-user");
 }
 
+function packageIconHtml(name: string, installed: boolean): string {
+  const source = installed ? state.packageIcons[name] : null;
+  if (source) {
+    return `<span class="pkg-ico installed"><img src="${escapeHtml(source)}" alt=""></span>`;
+  }
+  return `<span class="pkg-ico ${installed ? "installed" : ""}">${iconSvg("all")}</span>`;
+}
+
 function rowHtml(item: UpdateItem, detail: UpdateItem | undefined): string {
   return `
     <button class="row ${detail?.id === item.id ? "selected" : ""}" data-detail="${escapeHtml(item.id)}">
-      <span class="pkg">
-        <span class="badge">${escapeHtml(item.repo)}</span>
-        <span class="pkg-name">${escapeHtml(item.name)}</span>
-        <span class="pkg-summary">${escapeHtml(item.summary)}</span>
+      <span class="pkg-cell">
+        ${packageIconHtml(item.name, true)}
+        <span class="pkg">
+          <span class="badge">${escapeHtml(item.repo)}</span>
+          <span class="pkg-name">${escapeHtml(item.name)}</span>
+          <span class="pkg-summary">${escapeHtml(item.summary)}</span>
+        </span>
       </span>
       <span class="ver"><span>${escapeHtml(item.current_version)}</span><span class="arrow">→</span><span class="new">${escapeHtml(item.new_version)}</span></span>
       <span class="size">${formatBytes(item.download_bytes)}</span>
@@ -177,6 +204,27 @@ function flatpakGroup(
 let renderQueued = false;
 let autoRefreshTimer: number | null = null;
 let searchTimer: number | null = null;
+const iconsLoading = new Set<string>();
+
+async function loadIcons(names: string[]): Promise<void> {
+  const pending = [...new Set(names)].filter(
+    (name) => name.length > 0 && !(name in state.packageIcons) && !iconsLoading.has(name),
+  );
+  if (pending.length === 0) return;
+  for (const name of pending) iconsLoading.add(name);
+  await Promise.all(
+    pending.map(async (name) => {
+      try {
+        state.packageIcons[name] = await packageIcon(name);
+      } catch {
+        state.packageIcons[name] = null;
+      } finally {
+        iconsLoading.delete(name);
+      }
+    }),
+  );
+  scheduleRender();
+}
 
 function scheduleAutoRefresh(): void {
   if (autoRefreshTimer !== null) {
@@ -320,7 +368,10 @@ function updatesView(
             detail
               ? `
                 <div class="eyebrow">Selected package</div>
-                <h2>${escapeHtml(detail.name)}</h2>
+                <div class="details-title">
+                  ${packageIconHtml(detail.name, true)}
+                  <h2>${escapeHtml(detail.name)}</h2>
+                </div>
                 <div class="repo"><span class="badge">${escapeHtml(detail.repo)}</span>${escapeHtml(detail.summary)}</div>
                 <p class="desc">This update moves <b>${escapeHtml(detail.name)}</b> from <code>${escapeHtml(detail.current_version)}</code> to <code>${escapeHtml(detail.new_version)}</code>.</p>
                 <dl class="kv">
@@ -340,13 +391,16 @@ function packageRowHtml(item: PackageHit): string {
   const installed = item.installed_version !== null;
   return `
     <button class="row ${state.selectedPackage === item.name ? "selected" : ""}" data-package="${escapeHtml(item.name)}">
-      <span class="pkg">
-        <span class="pkg-title">
-          <span class="badge ${item.repo === "multilib" ? "multilib" : ""}">${escapeHtml(item.repo)}</span>
-          <span class="pkg-name">${escapeHtml(item.name)}</span>
-          ${installed ? `<span class="chip installed">Installed</span>` : ""}
+      <span class="pkg-cell">
+        ${packageIconHtml(item.name, installed)}
+        <span class="pkg">
+          <span class="pkg-title">
+            <span class="badge ${item.repo === "multilib" ? "multilib" : ""}">${escapeHtml(item.repo)}</span>
+            <span class="pkg-name">${escapeHtml(item.name)}</span>
+            ${installed ? `<span class="chip installed">Installed</span>` : ""}
+          </span>
+          <span class="pkg-summary">${escapeHtml(item.summary)}</span>
         </span>
-        <span class="pkg-summary">${escapeHtml(item.summary)}</span>
       </span>
       <span class="ver">${escapeHtml(item.version)}</span>
       <span class="size">${formatBytes(item.download_bytes)}</span>
@@ -376,7 +430,10 @@ function browseDetailsHtml(): string {
   const action: PackageAction = installed ? "remove" : "install";
   return `
     <div class="eyebrow">${installed ? "Installed package" : "Available package"}</div>
-    <h2>${escapeHtml(details.name)}</h2>
+    <div class="details-title">
+      ${packageIconHtml(details.name, installed)}
+      <h2>${escapeHtml(details.name)}</h2>
+    </div>
     <div class="repo"><span class="badge ${details.repo === "multilib" ? "multilib" : ""}">${escapeHtml(details.repo ?? "local")}</span>${escapeHtml(details.description)}</div>
     <dl class="kv">
       <dt>Version</dt><dd>${escapeHtml(details.version)}</dd>
@@ -398,27 +455,66 @@ function browseDetailsHtml(): string {
 
 function browseView(): string {
   const results = state.searchResults;
+  const query = state.searchQuery.trim();
+  const category = categoryById(state.browseCategory);
+  const discovery = !query && category.id === "featured";
+  const loading = `<div class="empty"><strong>Searching…</strong></div>`;
   const empty = state.searchLoading
-    ? `<div class="empty"><strong>Searching…</strong></div>`
-    : state.searchQuery.trim()
+    ? loading
+    : query
       ? `<div class="empty"><strong>Not in the official repositories</strong>AUR and Flatpak apps are not available here.</div>`
-      : `<div class="empty"><strong>Search the official repositories</strong>AUR and Flatpak apps are not available here.</div>`;
+      : category.id === "featured"
+        ? `<div class="empty"><strong>Nothing featured yet</strong>Search the official repositories or pick a category.</div>`
+        : category.installedOnly
+          ? `<div class="empty"><strong>No installed packages found</strong>Installed official packages will appear here.</div>`
+          : `<div class="empty"><strong>No ${escapeHtml(category.label.toLowerCase())} packages found</strong>Try another category or search by name.</div>`;
+
+  const categoryStrip = CATEGORIES.filter((entry) => entry.id !== "installed")
+    .map((entry) => {
+      const active = !query && entry.id === state.browseCategory;
+      return `<button class="category-pill ${active ? "active" : ""}" data-category="${entry.id}">${iconSvg(entry.icon)}<span>${escapeHtml(entry.label)}</span></button>`;
+    })
+    .join("");
+  const installedActive = !query && category.id === "installed";
+
+  const categoryGrid = LANDING_CATEGORY_IDS.map((id) => {
+    const entry = categoryById(id);
+    return `
+      <button class="category-card" data-category="${entry.id}" title="${escapeHtml(entry.blurb)}">
+        <span class="category-ico">${iconSvg(entry.icon)}</span>
+        <span class="category-name">${escapeHtml(entry.label)}</span>
+      </button>`;
+  }).join("");
+
+  const listBody = discovery
+    ? `
+      <div class="list">
+        <div class="category-grid">${categoryGrid}</div>
+        <div class="group-head discovery-head">${iconSvg("featured")} Featured</div>
+        ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
+      </div>`
+    : `
+      <div class="list-head browse-head">
+        <span>Package</span>
+        <span>Version</span>
+        <span class="right">Size</span>
+      </div>
+      <div class="list">
+        ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
+      </div>`;
 
   return `
+      <nav class="category-strip" aria-label="Package categories">
+        ${categoryStrip}
+      </nav>
       <section class="workspace">
         <div class="panel list-panel">
           <div class="search-bar">
             <input id="package-search" type="search" placeholder="Search the official repositories" value="${escapeHtml(state.searchQuery)}" autocomplete="off" spellcheck="false">
+            <button class="installed-toggle ${installedActive ? "active" : ""}" data-category="installed" title="Only show installed packages">${iconSvg("installed")}<span>Installed</span></button>
             <span class="muted">${state.searchLoading ? "Searching…" : `${results.length} shown`}</span>
           </div>
-          <div class="list-head browse-head">
-            <span>Package</span>
-            <span>Version</span>
-            <span class="right">Size</span>
-          </div>
-          <div class="list">
-            ${results.length === 0 ? empty : results.map(packageRowHtml).join("")}
-          </div>
+          ${listBody}
         </div>
 
         <aside class="panel details">
@@ -553,22 +649,37 @@ function render(): void {
   const reboot = selected.some((item) => item.reboot_suggested);
   const detail = currentDetail();
   const browse = state.view === "browse";
+  const settings = state.settingsOpen && !state.applying;
+  const subtitle = settings
+    ? "Updates, repositories and notifications"
+    : browse
+      ? "Official repositories"
+      : state.plan
+        ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>`
+        : "Veldmuis updater";
 
   app.innerHTML = `
     <div class="app">
       <header class="header">
-        <div>
-          <h1>Skemer</h1>
-          <p>${browse ? "Official repositories" : state.plan ? `Last checked <b>${escapeHtml(state.plan.checked_at)}</b>` : "Veldmuis updater"}</p>
-        </div>
-        <div class="header-actions">
-          <div class="mode-switch">
-            <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>Updates</button>
-            <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>Browse</button>
+        <div class="header-title">
+          <img class="brand-mark" src="${skemerIconUrl}" alt="" width="40" height="40">
+          <div>
+            <h1>Skemer</h1>
+            <p>${subtitle}</p>
           </div>
-          <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>Settings</button>
-          ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${state.loading ? "Checking…" : "Check for updates"}</button>`}
         </div>
+        ${
+          settings
+            ? ""
+            : `<div class="header-actions">
+                <div class="mode-switch">
+                  <button class="mode ${!browse ? "active" : ""}" data-view="updates" ${state.applying ? "disabled" : ""}>${iconSvg("updates")}Updates</button>
+                  <button class="mode ${browse ? "active" : ""}" data-view="browse" ${state.applying ? "disabled" : ""}>${iconSvg("categories")}Browse</button>
+                </div>
+                <button class="btn ghost" id="settings" title="Settings" ${state.applying ? "disabled" : ""}>${iconSvg("system")}Settings</button>
+                ${browse ? "" : `<button class="btn" id="check" ${state.loading || state.applying ? "disabled" : ""}>${iconSvg("updates")}${state.loading ? "Checking…" : "Check for updates"}</button>`}
+              </div>`
+        }
       </header>
 
       ${state.error ? `<div class="banner error">${escapeHtml(state.error)}</div>` : ""}
@@ -577,18 +688,15 @@ function render(): void {
         .map((warning) => `<div class="banner warning">${escapeHtml(warning)}</div>`)
         .join("")}
 
-      ${state.applying ? "" : browse ? browseView() : updatesView(selected, total, reboot, detail)}
-
-      ${state.applying ? progressView() : ""}
+      ${state.applying ? progressView() : settings ? settingsView() : browse ? browseView() : updatesView(selected, total, reboot, detail)}
 
       <footer class="footer">
         <span class="muted">${isTauri ? "Skemer is running natively." : "Browser preview with sample data."}</span>
         <span class="spacer"></span>
-        <span class="muted">${browse ? `${state.searchResults.length} packages` : state.plan ? `${state.plan.items.length} total updates` : "No plan yet"}</span>
+        <span class="muted">${settings ? "Settings" : browse ? `${state.searchResults.length} packages` : state.plan ? `${state.plan.items.length} total updates` : "No plan yet"}</span>
       </footer>
 
       ${state.packagePreview && !state.applying ? previewView() : ""}
-      ${state.settingsOpen && !state.applying ? settingsView() : ""}
     </div>`;
 
   wire();
@@ -639,6 +747,20 @@ function wire(): void {
     });
   });
 
+  document.querySelectorAll<HTMLElement>("[data-category]").forEach((element) => {
+    element.addEventListener("click", () => {
+      const id = element.dataset.category as CategoryId;
+      if (!CATEGORIES.some((entry) => entry.id === id)) return;
+      if (state.browseCategory === id && !state.searchQuery.trim()) return;
+      state.browseCategory = id;
+      state.searchQuery = "";
+      state.searchFocused = false;
+      state.error = null;
+      state.notice = null;
+      void runSearch();
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[data-tab]").forEach((element) => {
     element.addEventListener("click", () => {
       state.active = element.dataset.tab as ActiveTab;
@@ -672,6 +794,7 @@ function wire(): void {
   });
   search?.addEventListener("input", () => {
     state.searchQuery = search.value;
+    if (state.searchQuery.trim()) state.browseCategory = "all";
     if (searchTimer !== null) window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => {
       searchTimer = null;
@@ -714,6 +837,11 @@ async function refresh(): Promise<void> {
   try {
     state.plan = await checkUpdates();
     state.detail = currentDetail()?.id ?? null;
+    void loadIcons(
+      state.plan.items
+        .filter((item) => item.source === "system")
+        .map((item) => item.name),
+    );
   } catch (error) {
     state.error = String(error);
   } finally {
@@ -770,12 +898,39 @@ async function cancel(): Promise<void> {
   }
 }
 
+let searchRequest = 0;
+
+async function fetchBrowseResults(): Promise<PackageHit[]> {
+  const query = state.searchQuery.trim();
+  if (query) return searchPackages(state.searchQuery);
+  const category = categoryById(state.browseCategory);
+  if (category.id === "featured") {
+    const groups = await Promise.all(
+      FEATURED_PACKAGES.map((name) => searchPackages(name)),
+    );
+    return pickFeaturedHits(groups);
+  }
+  if (category.installedOnly) return searchPackages("", true);
+  if (category.keywords.length === 0) return searchPackages("");
+  const groups = await Promise.all(
+    category.keywords.map((keyword) => searchPackages(keyword)),
+  );
+  return mergePackageHits(groups);
+}
+
 async function runSearch(): Promise<void> {
+  const request = ++searchRequest;
   state.searchLoading = true;
   render();
   try {
-    const results = await searchPackages(state.searchQuery);
+    const results = await fetchBrowseResults();
+    if (request !== searchRequest) return;
     state.searchResults = results;
+    void loadIcons(
+      results
+        .filter((item) => item.installed_version !== null)
+        .map((item) => item.name),
+    );
     const keep =
       state.selectedPackage !== null &&
       results.some((item) => item.name === state.selectedPackage);
@@ -784,17 +939,23 @@ async function runSearch(): Promise<void> {
       state.packageDetails = null;
       if (state.selectedPackage) {
         try {
-          state.packageDetails = await packageInfo(state.selectedPackage);
+          const details = await packageInfo(state.selectedPackage);
+          if (request !== searchRequest) return;
+          state.packageDetails = details;
         } catch (error) {
+          if (request !== searchRequest) return;
           state.error = String(error);
         }
       }
     }
   } catch (error) {
+    if (request !== searchRequest) return;
     state.error = String(error);
   } finally {
-    state.searchLoading = false;
-    render();
+    if (request === searchRequest) {
+      state.searchLoading = false;
+      render();
+    }
   }
 }
 
@@ -804,6 +965,9 @@ async function loadPackage(name: string): Promise<void> {
   render();
   try {
     state.packageDetails = await packageInfo(name);
+    if (state.packageDetails.installed_version !== null) {
+      void loadIcons([name]);
+    }
   } catch (error) {
     state.error = String(error);
   }

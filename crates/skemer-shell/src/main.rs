@@ -4,6 +4,7 @@ mod cli;
 mod commands;
 mod flatpak;
 mod helper;
+mod package_icons;
 mod planner;
 mod state;
 mod tray;
@@ -32,6 +33,7 @@ fn main() {
             commands::cancel_updates,
             commands::search_packages,
             commands::package_info,
+            commands::package_icon,
             commands::preview_packages,
             commands::apply_packages,
             commands::repository_status,
