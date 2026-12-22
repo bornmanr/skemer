@@ -16,6 +16,7 @@ alpm = "5"
 anyhow.workspace = true
 chrono = "0.4"
 libc = "0.2"
+serde.workspace = true
 serde_json.workspace = true
 skemer-core = { path = "../skemer-core" }
 tokio.workspace = true

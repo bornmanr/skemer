@@ -83,7 +83,9 @@ impl AppState {
     }
 }
 
-/// Send a signal to the tray parent when running as `skemer --window`.
+/// Send a signal to the tray parent when running as `skemer --window`. The
+/// environment variable is untrusted, so only signal a process that runs the
+/// same executable.
 pub fn signal_parent(signal: i32) {
     let Ok(pid) = std::env::var("SKEMER_PARENT_PID") else {
         return;
@@ -91,6 +93,18 @@ pub fn signal_parent(signal: i32) {
     let Ok(pid) = pid.parse::<i32>() else {
         return;
     };
+    if pid <= 1 || pid == std::process::id() as i32 {
+        return;
+    }
+    let Ok(current) = std::env::current_exe().and_then(|path| path.canonicalize()) else {
+        return;
+    };
+    let Ok(parent) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return;
+    };
+    if parent != current {
+        return;
+    }
     unsafe {
         libc::kill(pid, signal);
     }

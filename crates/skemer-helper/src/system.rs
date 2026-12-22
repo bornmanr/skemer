@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::sync::Mutex;
@@ -23,6 +25,12 @@ const DB_PATH: &str = "/var/lib/pacman";
 const SYNC_PATH: &str = "/var/lib/pacman/sync";
 const PACMAN_CONF: &str = "/etc/pacman.conf";
 
+/// Absolute paths prevent PATH manipulation from changing which binary the
+/// root helper runs.
+pub const PACMAN_BIN: &str = "/usr/bin/pacman";
+pub const FLATPAK_BIN: &str = "/usr/bin/flatpak";
+const PACMAN_CONF_BIN: &str = "/usr/bin/pacman-conf";
+
 /// Sync databases are metadata, not a transaction. Coalesce rapid checks so a
 /// local user cannot turn every check into a mirror download.
 const DATABASE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -34,9 +42,23 @@ static LAST_DATABASE_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 /// Checking only the cached databases misses updates until something else runs
 /// `-Sy`, so refresh first and fall back to the cache when the refresh fails.
 pub fn check() -> Result<UpdatePlan> {
+    check_with_refresh(true)
+}
+
+/// Build the update plan. `allow_refresh` is true only when the caller was
+/// authorized for `org.veldmuislinux.skemer.refresh-databases`; without it the
+/// cached sync databases are used and a warning says they are stale.
+pub fn check_with_refresh(allow_refresh: bool) -> Result<UpdatePlan> {
     let mut warnings = Vec::new();
-    if let Err(error) = refresh_databases_if_due() {
-        warnings.push(format!("Could not refresh the package databases: {error}"));
+    if allow_refresh {
+        if let Err(error) = refresh_databases_if_due() {
+            warnings.push(format!("Could not refresh the package databases: {error}"));
+        }
+    } else {
+        warnings.push(
+            "The package databases were not refreshed; showing updates from the cached databases."
+                .to_string(),
+        );
     }
 
     let mut handle = SystemHandle::open()?;
@@ -74,7 +96,7 @@ fn refresh_databases_if_due() -> Result<()> {
         }
     }
 
-    refresh_databases_with("pacman")?;
+    refresh_databases_with(PACMAN_BIN)?;
 
     let mut last = LAST_DATABASE_REFRESH
         .lock()
@@ -110,6 +132,7 @@ fn refresh_databases_with(pacman: &str) -> Result<()> {
 /// Validate a proposed hold set with libalpm. A hold is only offered when the
 /// remaining transaction can still be prepared.
 pub fn prepare(holds: &[String]) -> Result<HoldDecision> {
+    packages::validate_holds(holds).map_err(anyhow::Error::msg)?;
     let mut handle = SystemHandle::open()?;
 
     if !holds.is_empty() {
@@ -405,6 +428,7 @@ pub async fn apply_streaming(
     events: mpsc::Sender<ApplyEvent>,
     cancel: CancelHandle,
 ) -> Result<ApplyOutcome> {
+    packages::validate_holds(&request.holds).map_err(anyhow::Error::msg)?;
     if request.sources.contains(&UpdateSource::FlatpakUser) {
         anyhow::bail!("Flatpak user updates run in the user session");
     }
@@ -504,7 +528,15 @@ struct SystemHandle {
 
 impl SystemHandle {
     fn open() -> Result<Self> {
-        let conf = pacman_conf::load(Path::new(PACMAN_CONF)).unwrap_or_default();
+        let (conf, conf_warning) = match pacman_conf::load(Path::new(PACMAN_CONF)) {
+            Ok(conf) => (conf, None),
+            Err(error) => (
+                pacman_conf::PacmanConf::default(),
+                Some(format!(
+                    "Could not parse {PACMAN_CONF}: {error}; using the sync database directory."
+                )),
+            ),
+        };
         let mut alpm = Alpm::new(ROOT, DB_PATH).context("open the pacman database")?;
 
         if !conf.ignore_pkgs.is_empty() {
@@ -517,6 +549,9 @@ impl SystemHandle {
         }
 
         let mut warnings = Vec::new();
+        if let Some(warning) = conf_warning {
+            warnings.push(warning);
+        }
         let repositories = if conf.repositories.is_empty() {
             scan_sync_repositories()
         } else {
@@ -1091,7 +1126,7 @@ pub async fn apply_packages(
     let preview = preview(request)?;
 
     let names = request.names.clone();
-    let mut command = tokio::process::Command::new("pacman");
+    let mut command = tokio::process::Command::new(PACMAN_BIN);
     let args = package_args(request.action, &names);
     let label = match request.action {
         PackageAction::Install => format!("pacman -Syu --needed {}", names.join(" ")),
@@ -1212,6 +1247,12 @@ pub fn set_repository(name: &str, enabled: bool) -> Result<RepositoryStatus> {
             view.main_file.display()
         );
     }
+    if !view.warnings.is_empty() {
+        anyhow::bail!(
+            "The pacman configuration could not be fully inspected: {}",
+            view.warnings.join("; ")
+        );
+    }
 
     let current = view.multilib();
     if enabled && current.is_some_and(|entry| entry.enabled) {
@@ -1243,8 +1284,13 @@ pub fn set_repository(name: &str, enabled: bool) -> Result<RepositoryStatus> {
 
     let backup = write_config_atomic(&view.main_file, &updated)?;
     if let Err(error) = sync_databases() {
-        let _ = fs::copy(&backup, &view.main_file);
-        return Err(error);
+        return match restore_config_atomic(&view.main_file, &original) {
+            Ok(()) => Err(error),
+            Err(restore_error) => Err(anyhow!(
+                "{error}; restoring the previous configuration also failed: {restore_error} (backup: {})",
+                backup.display()
+            )),
+        };
     }
     repository_status()
 }
@@ -1259,6 +1305,12 @@ pub fn set_parallel_downloads(value: u32) -> Result<RepositoryStatus> {
         anyhow::bail!(
             "{} has a .pacnew file. Resolve the configuration changes before changing settings.",
             view.main_file.display()
+        );
+    }
+    if !view.warnings.is_empty() {
+        anyhow::bail!(
+            "The pacman configuration could not be fully inspected: {}",
+            view.warnings.join("; ")
         );
     }
     if let Some(source) = &view.parallel_downloads_source {
@@ -1285,36 +1337,140 @@ pub fn set_parallel_downloads(value: u32) -> Result<RepositoryStatus> {
 const SKEMER_STATE_DIR: &str = "/var/lib/skemer";
 
 fn write_config_atomic(path: &Path, text: &str) -> Result<PathBuf> {
+    write_config_atomic_inner(path, text, true).map(|backup| backup.expect("backup requested"))
+}
+
+fn restore_config_atomic(path: &Path, text: &str) -> Result<()> {
+    write_config_atomic_inner(path, text, false).map(|_| ())
+}
+
+fn write_config_atomic_inner(
+    path: &Path,
+    text: &str,
+    make_backup: bool,
+) -> Result<Option<PathBuf>> {
     let metadata =
         fs::metadata(path).with_context(|| format!("read metadata for {}", path.display()))?;
-    let backup_dir = Path::new(SKEMER_STATE_DIR).join("backups");
-    fs::create_dir_all(&backup_dir).with_context(|| format!("create {}", backup_dir.display()))?;
-    let backup = backup_dir.join(format!(
-        "pacman.conf.{}",
-        chrono::Utc::now().timestamp_millis()
-    ));
-    fs::copy(path, &backup)
-        .with_context(|| format!("back up {} to {}", path.display(), backup.display()))?;
+    let original = fs::read(path).with_context(|| format!("read {}", path.display()))?;
 
-    let temporary = path.with_file_name(format!(".pacman.conf.skemer-{}", std::process::id()));
-    {
-        let mut file = fs::File::create(&temporary)
-            .with_context(|| format!("create {}", temporary.display()))?;
-        file.write_all(text.as_bytes())
-            .with_context(|| format!("write {}", temporary.display()))?;
-        file.sync_all().ok();
-    }
-    fs::set_permissions(&temporary, metadata.permissions()).ok();
+    let backup = if make_backup {
+        let backup_dir = Path::new(SKEMER_STATE_DIR).join("backups");
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(&backup_dir)
+            .with_context(|| format!("create {}", backup_dir.display()))?;
+        fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("set permissions on {}", backup_dir.display()))?;
+        let backup = backup_dir.join(format!(
+            "pacman.conf.{}",
+            chrono::Utc::now().timestamp_millis()
+        ));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&backup)
+            .with_context(|| format!("create backup {}", backup.display()))?;
+        file.write_all(&original)
+            .with_context(|| format!("back up {} to {}", path.display(), backup.display()))?;
+        file.sync_all()
+            .with_context(|| format!("sync backup {}", backup.display()))?;
+        Some(backup)
+    } else {
+        None
+    };
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent directory", path.display()))?;
+    let temporary = create_root_temp_file(parent, path, &metadata, text)?;
     if let Err(error) = validate_config(&temporary) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
     }
-    fs::rename(&temporary, path).with_context(|| format!("replace {}", path.display()))?;
+
+    // Refuse to overwrite a file that changed while the replacement was being
+    // prepared.
+    let current = fs::read(path).with_context(|| format!("re-read {}", path.display()))?;
+    if current != original {
+        let _ = fs::remove_file(&temporary);
+        anyhow::bail!(
+            "{} changed while the new configuration was being prepared",
+            path.display()
+        );
+    }
+
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error).with_context(|| format!("replace {}", path.display()));
+    }
+    let directory =
+        fs::File::open(parent).with_context(|| format!("open {} for sync", parent.display()))?;
+    directory
+        .sync_all()
+        .with_context(|| format!("sync {}", parent.display()))?;
     Ok(backup)
 }
 
+fn create_root_temp_file(
+    parent: &Path,
+    target: &Path,
+    metadata: &fs::Metadata,
+    text: &str,
+) -> Result<PathBuf> {
+    let name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("pacman.conf");
+    for attempt in 0..10u32 {
+        let temporary = parent.join(format!(
+            ".{name}.skemer-{}-{}-{attempt}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temporary);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("create {}", temporary.display()))
+            }
+        };
+        if let Err(error) = (|| -> Result<()> {
+            file.write_all(text.as_bytes())
+                .with_context(|| format!("write {}", temporary.display()))?;
+            let mode = metadata.mode() & 0o7777;
+            file.set_permissions(fs::Permissions::from_mode(mode))
+                .with_context(|| format!("set permissions on {}", temporary.display()))?;
+            if unsafe { libc::fchown(file.as_raw_fd(), metadata.uid(), metadata.gid()) } != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .with_context(|| format!("set ownership on {}", temporary.display()));
+            }
+            file.sync_all()
+                .with_context(|| format!("sync {}", temporary.display()))?;
+            Ok(())
+        })() {
+            drop(file);
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        return Ok(temporary);
+    }
+    anyhow::bail!(
+        "could not create a temporary file next to {}",
+        target.display()
+    )
+}
+
 fn validate_config(path: &Path) -> Result<()> {
-    let output = StdCommand::new("pacman-conf")
+    let output = StdCommand::new(PACMAN_CONF_BIN)
         .arg("--config")
         .arg(path)
         .output()
@@ -1330,7 +1486,7 @@ fn validate_config(path: &Path) -> Result<()> {
 }
 
 fn sync_databases() -> Result<()> {
-    let output = StdCommand::new("pacman")
+    let output = StdCommand::new(PACMAN_BIN)
         .arg("-Sy")
         .arg("--noconfirm")
         .env("LC_ALL", "C")

@@ -6,6 +6,8 @@
 
 /// Maximum number of package names accepted in one install or removal.
 pub const MAX_PACKAGES: usize = 64;
+/// Maximum number of package names that may be held in one transaction.
+pub const MAX_HOLDS: usize = 64;
 /// Maximum number of search results the helper will return.
 pub const MAX_RESULTS: usize = 100;
 /// Default number of search results.
@@ -41,6 +43,21 @@ pub fn validate_names(names: &[String]) -> Result<(), String> {
     for name in names {
         if !seen.insert(name.as_str()) {
             return Err(format!("The package {name} is listed more than once."));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a hold list. Holds are package names, never patterns, flags, or
+/// comma-separated lists, so libalpm validation and the pacman `--ignore`
+/// argument always describe the same transaction.
+pub fn validate_holds(holds: &[String]) -> Result<(), String> {
+    if holds.len() > MAX_HOLDS {
+        return Err(format!("At most {MAX_HOLDS} packages can be held at once."));
+    }
+    for hold in holds {
+        if !is_valid_name(hold) {
+            return Err(format!("Not a valid package name to hold: {hold}"));
         }
     }
     Ok(())
@@ -98,6 +115,19 @@ mod tests {
             .map(|index| format!("pkg{index}"))
             .collect();
         assert!(validate_names(&many).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_holds() {
+        assert!(validate_holds(&["linux".into(), "mesa".into()]).is_ok());
+        for bad in ["", "-x", "linux,glibc", "a*", "a b", "extra/steam"] {
+            assert!(
+                validate_holds(&[bad.into()]).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        let many: Vec<String> = (0..=MAX_HOLDS).map(|index| format!("pkg{index}")).collect();
+        assert!(validate_holds(&many).is_err());
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub struct PacmanConf {
 /// Parse `pacman.conf` text, inlining `Include` directives.
 pub fn parse(text: &str) -> PacmanConf {
     let mut conf = PacmanConf::default();
-    parse_into(text, None, &mut conf, 0);
+    parse_into(text, None, &mut conf, 0).ok();
     conf
 }
 
@@ -39,11 +39,10 @@ fn parse_file(path: &Path, conf: &mut PacmanConf, depth: usize) -> Result<()> {
     }
     let text = fs::read_to_string(path)
         .with_context(|| format!("read pacman configuration {}", path.display()))?;
-    parse_into(&text, Some(path), conf, depth);
-    Ok(())
+    parse_into(&text, Some(path), conf, depth)
 }
 
-fn parse_into(text: &str, base: Option<&Path>, conf: &mut PacmanConf, depth: usize) {
+fn parse_into(text: &str, base: Option<&Path>, conf: &mut PacmanConf, depth: usize) -> Result<()> {
     let mut section: Option<String> = None;
 
     for raw_line in text.lines() {
@@ -68,10 +67,10 @@ fn parse_into(text: &str, base: Option<&Path>, conf: &mut PacmanConf, depth: usi
         let value = value.trim();
 
         if key.eq_ignore_ascii_case("Include") {
-            if let Some(path) = resolve_include(value, base) {
+            for path in resolve_includes(value, base) {
                 // Include files are inlined; a section opened in an included
                 // file stays active for the lines that follow it.
-                let _ = parse_file(&path, conf, depth + 1);
+                parse_file(&path, conf, depth + 1)?;
             }
             continue;
         }
@@ -87,6 +86,8 @@ fn parse_into(text: &str, base: Option<&Path>, conf: &mut PacmanConf, depth: usi
             }
         }
     }
+
+    Ok(())
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -114,16 +115,104 @@ fn push_words(target: &mut Vec<String>, value: &str) {
     }
 }
 
-fn resolve_include(value: &str, base: Option<&Path>) -> Option<PathBuf> {
-    if value.is_empty() || value.contains(['*', '?', '[']) {
-        return None;
+/// Expand an `Include` value the way pacman does: a plain path is used as-is
+/// and a path with wildcards is matched against the filesystem. Missing plain
+/// includes are returned so the caller can report the read error.
+pub fn resolve_includes(value: &str, base: Option<&Path>) -> Vec<PathBuf> {
+    let value = value.split('#').next().unwrap_or(value).trim();
+    if value.is_empty() {
+        return Vec::new();
     }
     let path = PathBuf::from(value);
-    if path.is_absolute() {
-        return Some(path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        match base.and_then(|base| base.parent()) {
+            Some(parent) => parent.join(path),
+            None => return Vec::new(),
+        }
+    };
+
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    if !file_name.contains(['*', '?', '[']) {
+        return vec![path];
     }
-    base.and_then(|base| base.parent())
-        .map(|parent| parent.join(path))
+    let Some(parent) = path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if wildcard_match(file_name, name) && entry.path().is_file() {
+                Some(entry.path())
+            } else {
+                None
+            }
+        })
+        .collect();
+    matches.sort();
+    matches
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    wildcard_match_at(&pattern, &text)
+}
+
+fn wildcard_match_at(pattern: &[char], text: &[char]) -> bool {
+    match pattern.first() {
+        None => text.is_empty(),
+        Some('*') => {
+            let rest = &pattern[1..];
+            (0..=text.len()).any(|index| wildcard_match_at(rest, &text[index..]))
+        }
+        Some('?') => !text.is_empty() && wildcard_match_at(&pattern[1..], &text[1..]),
+        Some('[') => {
+            let Some(close) = pattern.iter().skip(1).position(|c| *c == ']') else {
+                return !text.is_empty()
+                    && text[0] == '['
+                    && wildcard_match_at(&pattern[1..], &text[1..]);
+            };
+            let close = close + 1;
+            if text.is_empty() {
+                return false;
+            }
+            let mut class = &pattern[1..close];
+            let negate = class.first() == Some(&'!') || class.first() == Some(&'^');
+            if negate {
+                class = &class[1..];
+            }
+            let mut found = false;
+            let mut index = 0;
+            while index < class.len() {
+                if index + 2 < class.len() && class[index + 1] == '-' {
+                    if text[0] >= class[index] && text[0] <= class[index + 2] {
+                        found = true;
+                    }
+                    index += 3;
+                } else {
+                    if text[0] == class[index] {
+                        found = true;
+                    }
+                    index += 1;
+                }
+            }
+            (found != negate) && wildcard_match_at(&pattern[close + 1..], &text[1..])
+        }
+        Some(character) => {
+            !text.is_empty()
+                && text[0] == *character
+                && wildcard_match_at(&pattern[1..], &text[1..])
+        }
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +259,15 @@ mod tests {
         let conf = parse(text);
         assert!(conf.repositories.is_empty());
         assert_eq!(conf.ignore_pkgs, vec!["linux"]);
+    }
+
+    #[test]
+    fn wildcard_matching_handles_common_patterns() {
+        assert!(wildcard_match("*.conf", "extra.conf"));
+        assert!(wildcard_match("extra-?.conf", "extra-1.conf"));
+        assert!(wildcard_match("[ab]*.conf", "a1.conf"));
+        assert!(!wildcard_match("[!a]*.conf", "a1.conf"));
+        assert!(!wildcard_match("*.conf", "extra.conf.bak"));
     }
 
     #[test]

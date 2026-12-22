@@ -91,11 +91,21 @@ skemer --tray (user)
 - The GUI never runs as root.
 - The helper exposes fixed methods only. No command strings, no arbitrary
   paths, no shell interpolation.
-- `Check` is allowed for active local users. It refreshes the sync databases
-  (metadata only) and is otherwise read-only.
-- `Prepare` validates holds with libalpm; it is read-only.
-- `Apply` requires polkit `auth_admin_keep`.
-- `RefreshMirrors` requires polkit `auth_admin_keep`.
+- `Check` is read-only and allowed for local users. Refreshing the sync
+  databases (metadata only, `pacman -Sy`) requires polkit
+  `org.veldmuislinux.skemer.refresh-databases`, whose `allow_active=yes`
+  permits active local desktop sessions without a prompt while inactive and
+  remote callers need admin authentication. Without that authorization `Check`
+  uses the cached sync databases and reports a stale-data warning.
+- `Prepare` validates holds with libalpm; it is read-only. Holds must be exact
+  package names (`[a-z0-9@._+-]`, no patterns, commas, or flags).
+- `Apply` requires polkit `auth_admin`.
+- `RefreshMirrors` requires polkit `auth_admin`.
+- `ApplyPackages` requires `org.veldmuislinux.skemer.manage-packages`
+  (`auth_admin`); `SetRepository` and `SetPacmanOption` require
+  `org.veldmuislinux.skemer.manage-repositories` (`auth_admin`).
+- Privileged actions write an `audit` tracing record with the caller UID,
+  action, targets, and outcome to the journal.
 - `Cancel` is allowed for the caller that started the apply.
 - One transaction at a time. The helper releases the pacman DB lock on exit.
 - AUR helpers are never run by the helper.
@@ -421,9 +431,9 @@ than the install tab and none of them run automatically.
 
 - `SearchPackages`, `PackageInfo`, `PreviewPackages`, and `RepositoryStatus`:
   allowed for active local users, read-only, no polkit prompt.
-- `ApplyPackages`: `org.veldmuislinux.skemer.manage-packages`, `auth_admin_keep`.
+- `ApplyPackages`: `org.veldmuislinux.skemer.manage-packages`, `auth_admin`.
 - `SetRepository` and the option write: separate
-  `org.veldmuislinux.skemer.manage-repositories`, `auth_admin_keep`, so a policy
+  `org.veldmuislinux.skemer.manage-repositories`, `auth_admin`, so a policy
   can allow updates without allowing configuration changes.
 - The helper writes only allowlisted paths. No request field ever names a path.
 - A repository change and an install are separate transactions and separate

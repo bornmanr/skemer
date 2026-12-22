@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::pacman_conf;
+
 /// One repository section found in the effective configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoEntry {
@@ -117,10 +119,15 @@ fn inspect_file(path: &Path, view: &mut ConfigView, depth: usize) -> Result<()> 
         let value = value.trim();
 
         if key.eq_ignore_ascii_case("Include") {
-            if let Some(include) = resolve_include(value, path) {
+            for include in resolve_includes(value, path) {
                 if !view.includes.contains(&include) {
                     view.includes.push(include.clone());
-                    let _ = inspect_file(&include, view, depth + 1);
+                    if let Err(error) = inspect_file(&include, view, depth + 1) {
+                        view.warnings.push(format!(
+                            "Could not inspect included configuration {}: {error}",
+                            include.display()
+                        ));
+                    }
                 }
             }
             continue;
@@ -157,17 +164,8 @@ fn section_header(line: &str) -> Option<(String, bool)> {
     }
 }
 
-fn resolve_include(value: &str, source: &Path) -> Option<PathBuf> {
-    let value = value.split('#').next().unwrap_or(value).trim();
-    if value.is_empty() || value.contains(['*', '?', '[']) {
-        return None;
-    }
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        Some(path)
-    } else {
-        source.parent().map(|parent| parent.join(path))
-    }
+fn resolve_includes(value: &str, source: &Path) -> Vec<PathBuf> {
+    pacman_conf::resolve_includes(value, Some(source))
 }
 
 /// Uncomment the canonical `[multilib]` block, or append one when the file has
@@ -389,6 +387,39 @@ Include = /etc/pacman.d/mirrorlist
             directory.join("etc/pacman.conf.d/extra.conf")
         );
         assert!(!view.has_commented_multilib);
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn expands_glob_includes() {
+        let directory = tempdir("glob");
+        fs::create_dir_all(directory.join("etc/pacman.conf.d")).unwrap();
+        fs::write(
+            directory.join("etc/pacman.conf"),
+            "[options]\nInclude = pacman.conf.d/*.conf\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("etc/pacman.conf.d/extra.conf"),
+            "[extra]\nInclude = /etc/pacman.d/mirrorlist\n",
+        )
+        .unwrap();
+        let view = inspect(&directory).unwrap();
+        assert!(view.repositories.iter().any(|repo| repo.name == "extra"));
+        assert!(view.warnings.is_empty());
+        fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn reports_missing_includes_as_warnings() {
+        let directory = tempdir("missing-include");
+        fs::write(
+            directory.join("etc/pacman.conf"),
+            "[options]\nInclude = /etc/pacman.conf.d/does-not-exist.conf\n",
+        )
+        .unwrap();
+        let view = inspect(&directory).unwrap();
+        assert!(!view.warnings.is_empty());
         fs::remove_dir_all(&directory).ok();
     }
 
