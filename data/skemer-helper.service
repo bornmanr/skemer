@@ -15,12 +15,14 @@ StateDirectory=skemer
 StateDirectoryMode=0700
 
 # pacman needs to write package files and its database, so /etc, /usr and /var
-# stay writable; the rest of the filesystem is read-only. /home is hidden from
-# the helper so pacman hooks cannot touch user files.
+# stay writable; the rest of the filesystem is read-only. Hide the real home
+# directories behind empty writable tmpfs instances so pacman hooks such as
+# systemd-tmpfiles can adjust /home, /root and /run/user without touching user
+# data or logging read-only failures.
 ProtectSystem=strict
 ReadWritePaths=/etc /usr /var
 ReadWritePaths=-/boot -/efi -/opt -/srv
-ProtectHome=yes
+TemporaryFileSystem=/home /root /run/user
 
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
