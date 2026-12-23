@@ -70,9 +70,7 @@ input {
 .brand-mark {
   width: 40px;
   height: 40px;
-  border-radius: 11px;
   display: block;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
 }
 
 .header h1 {
