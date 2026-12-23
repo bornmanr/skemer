@@ -7,8 +7,9 @@ on:
     - cron: "0 10 * * *"
   workflow_dispatch:
 
+# The called release workflow needs contents: write for its publish job.
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: skemer-daily-release
