@@ -2,8 +2,9 @@
 
 ## Project
 
-- Skemer is the Veldmuis updater: a tray app that reviews and applies system and
-  Flatpak updates, and browses repositories to install or remove packages.
+- Skemer is the Veldmuis updater: a tray app that reviews and applies system,
+  Flatpak and user-owned global npm updates, and browses repositories to
+  install or remove packages.
 - The tray process owns periodic checks, notifications and autostart; the window
   runs as a short-lived `skemer --window` child so closing it releases WebKitGTK.
 - Design notes are in `docs/design.md`, the UI reference in `docs/mockup.html`,

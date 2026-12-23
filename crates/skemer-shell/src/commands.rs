@@ -9,7 +9,7 @@ use skemer_core::Settings;
 use tauri::Manager;
 
 use crate::state::AppState;
-use crate::{autostart, flatpak, helper, planner, tray};
+use crate::{autostart, flatpak, helper, npm, planner, tray, user_job};
 
 #[tauri::command]
 pub async fn check_updates(app: tauri::AppHandle) -> Result<UpdatePlan, String> {
@@ -47,11 +47,12 @@ async fn apply_sources(
     sources: Vec<UpdateSource>,
     holds: Vec<String>,
 ) -> Result<ApplyOutcome, String> {
-    let wants_user = sources.contains(&UpdateSource::FlatpakUser);
+    let wants_flatpak_user = sources.contains(&UpdateSource::FlatpakUser);
+    let wants_npm = sources.contains(&UpdateSource::Npm);
     let helper_sources: Vec<UpdateSource> = sources
         .iter()
         .copied()
-        .filter(|source| *source != UpdateSource::FlatpakUser)
+        .filter(|source| !matches!(source, UpdateSource::FlatpakUser | UpdateSource::Npm))
         .collect();
 
     let mut outcome = if helper_sources.is_empty() {
@@ -68,10 +69,10 @@ async fn apply_sources(
         .map_err(|error| error.to_string())?
     };
 
-    if outcome.success && wants_user {
+    if outcome.success && wants_flatpak_user {
         match flatpak::apply_user(app).await {
             Ok(user) => {
-                outcome.log_tail = flatpak::combine_logs(outcome.log_tail, user.log_tail);
+                outcome.log_tail = user_job::combine_logs(outcome.log_tail, user.log_tail);
                 if !user.success {
                     outcome.success = false;
                     outcome.cancelled = user.cancelled;
@@ -83,12 +84,27 @@ async fn apply_sources(
         }
     }
 
+    if outcome.success && wants_npm {
+        match npm::apply_global(app).await {
+            Ok(global) => {
+                outcome.log_tail = user_job::combine_logs(outcome.log_tail, global.log_tail);
+                if !global.success {
+                    outcome.success = false;
+                    outcome.cancelled = global.cancelled;
+                    outcome.error = global.error;
+                    outcome.candidates = global.candidates;
+                }
+            }
+            Err(error) => outcome = failure_outcome(error.to_string()),
+        }
+    }
+
     Ok(outcome)
 }
 
 #[tauri::command]
 pub async fn cancel_updates() -> Result<(), String> {
-    flatpak::cancel_user();
+    user_job::cancel();
     // The helper may not have a running job; cancel is still a no-op then.
     let _ = helper::cancel().await;
     Ok(())

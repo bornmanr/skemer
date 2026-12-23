@@ -24,6 +24,7 @@ describe("sourceLabel", () => {
     expect(sourceLabel("system")).toBe("System");
     expect(sourceLabel("flatpak-system")).toBe("Flatpak system");
     expect(sourceLabel("flatpak-user")).toBe("Flatpak user");
+    expect(sourceLabel("npm")).toBe("npm global");
   });
 });
 

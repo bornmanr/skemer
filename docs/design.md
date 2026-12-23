@@ -16,6 +16,7 @@ The first release covers:
 - the host system (`pacman -Syu`);
 - Flatpak system updates;
 - Flatpak user updates;
+- user-owned global npm package updates (`npm update -g`);
 - installing and removing official packages, with repository settings
   (multilib for Steam).
 
@@ -65,6 +66,23 @@ One Flatpak tab with two groups. Runtimes are included with the apps. “Update
 all” applies system, then Flatpak system under the same polkit authorization,
 then Flatpak user.
 
+### npm (global)
+
+One source: user-owned global npm packages.
+
+- The check maps `npm outdated -g --json --depth=0` to `UpdateSource::Npm`
+  items, targeting the semver-safe `wanted` version. A registry timeout or
+  error is a warning, not a failed check.
+- Apply runs `npm update -g` as the desktop user in the window process, with
+  streamed logs and the same cancel path as Flatpak user. No helper method, no
+  polkit action, no root.
+- Only a global prefix owned and writable by the user (`npm prefix -g`) is
+  managed. A root-owned prefix such as `/usr` is skipped with a visible
+  warning: system-wide npm packages belong to the packaging DB, and npm
+  lifecycle scripts must never run as root from the helper.
+- Settings has `include_npm` (default true), and the UI has an `npm` tab beside
+  System and Flatpak.
+
 ### AUR
 
 Deferred. No AUR tab, no AUR code path, and no AUR privilege path in v1.
@@ -76,7 +94,8 @@ skemer --tray (user)
   ├─ tray, periodic checker, notifications (Rust)
   ├─ skemer --window (user, on demand)
   │    ├─ WebKitGTK window; exits when closed
-  │    └─ Flatpak user updates (user)
+  │    ├─ Flatpak user updates (user)
+  │    └─ global npm updates (user)
   └─ D-Bus → org.veldmuislinux.skemer
        └─ skemer-helper (root, systemd/D-Bus activated)
             ├─ libalpm check/prepare
@@ -108,7 +127,8 @@ skemer --tray (user)
   action, targets, and outcome to the journal.
 - `Cancel` is allowed for the caller that started the apply.
 - One transaction at a time. The helper releases the pacman DB lock on exit.
-- AUR helpers are never run by the helper.
+- AUR helpers are never run by the helper. Global npm updates run as the
+  desktop user and are rejected by the helper.
 - Logs go to the journal; the UI shows the streamed log.
 - The tray parent and window child use small signals: SIGHUP reloads settings,
   SIGUSR1 refreshes the tray state, SIGUSR2 focuses an existing window, and
@@ -205,7 +225,7 @@ and suggests starting `skemer-helper`.
 ## 10. Testing
 
 - Rust unit tests for plan totals, hold candidates, reboot detection, Flatpak
-  parsing, and settings.
+  and npm parsing, and settings.
 - Fake `pacman`/`flatpak` binaries for apply/log parsing.
 - D-Bus service tests on a private bus with a test policy.
 - UI Vitest tests and Playwright interaction tests.
@@ -264,8 +284,9 @@ network access is pacman's own database sync.
   repositories). On a current Veldmuis install that is about 15,800 packages.
 - Install and remove official packages only.
 - `openai-codex` is `extra/openai-codex`; Steam is `multilib/steam`.
-- No AUR, no Flatpak app discovery, no downgrades, no testing repositories, no
-  custom repositories, no screenshots, ratings, or categories.
+- No AUR, no Flatpak app discovery, no npm package search or installation, no
+  downgrades, no testing repositories, no custom repositories, no screenshots,
+  ratings, or categories.
 - Search-first. There is no curated home page or featured list.
 
 ### 13.3 Helper API
@@ -470,7 +491,7 @@ than the install tab and none of them run automatically.
 
 ### 14.8 Non-Goals
 
-AUR, Flatpak app installation, testing repositories, custom repositories,
-mirror editing, downgrades, partial upgrades, automatic orphan removal, package
-ratings, screenshots, and category browsing.
+AUR, Flatpak app installation, system-wide npm prefixes, testing repositories,
+custom repositories, mirror editing, downgrades, partial upgrades, automatic
+orphan removal, package ratings, screenshots, and category browsing.
 

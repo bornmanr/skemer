@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-/// One update source. The v1 UI exposes system, Flatpak system, and Flatpak
-/// user. AUR is intentionally not part of the first release.
+/// One update source. The UI exposes system, Flatpak system, Flatpak user, and
+/// user-owned global npm packages. AUR is intentionally deferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateSource {
     System,
     FlatpakSystem,
     FlatpakUser,
+    Npm,
 }
 
 impl UpdateSource {
@@ -16,6 +17,7 @@ impl UpdateSource {
             Self::System => "System",
             Self::FlatpakSystem => "Flatpak system",
             Self::FlatpakUser => "Flatpak user",
+            Self::Npm => "npm global",
         }
     }
 }
@@ -28,6 +30,7 @@ impl std::str::FromStr for UpdateSource {
             "system" => Ok(Self::System),
             "flatpak-system" => Ok(Self::FlatpakSystem),
             "flatpak-user" => Ok(Self::FlatpakUser),
+            "npm" => Ok(Self::Npm),
             other => Err(format!("unknown update source: {other}")),
         }
     }
