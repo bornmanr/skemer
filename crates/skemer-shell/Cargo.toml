@@ -28,7 +28,7 @@ tauri-plugin-single-instance = "2"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-zbus = { version = "5", features = ["tokio"] }
+zbus = { version = "6", features = ["tokio"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
