@@ -1,5 +1,6 @@
 use std::error::Error;
 
+use futures_util::StreamExt;
 use skemer_core::UpdatePlan;
 use tauri::{
     image::Image,
@@ -10,6 +11,26 @@ use tauri::{
 
 use crate::state::AppState;
 
+const TRAY_ICON_DARK: &[u8] = include_bytes!("../icons/tray-dark.png");
+const TRAY_ICON_LIGHT: &[u8] = include_bytes!("../icons/tray-light.png");
+
+#[zbus::proxy(
+    interface = "org.freedesktop.portal.Settings",
+    default_service = "org.freedesktop.portal.Desktop",
+    default_path = "/org/freedesktop/portal/desktop"
+)]
+trait PortalSettings {
+    async fn read(&self, namespace: &str, key: &str) -> zbus::Result<zbus::zvariant::OwnedValue>;
+
+    #[zbus(signal)]
+    async fn setting_changed(
+        &self,
+        namespace: String,
+        key: String,
+        value: zbus::zvariant::OwnedValue,
+    ) -> zbus::Result<()>;
+}
+
 /// Set up the tray in the parent process. The window is a separate
 /// `skemer --window` child so closing it releases every WebKitGTK process.
 pub fn setup(app: &App) -> Result<(), Box<dyn Error>> {
@@ -18,7 +39,7 @@ pub fn setup(app: &App) -> Result<(), Box<dyn Error>> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &check, &quit])?;
 
-    let icon = Image::from_bytes(include_bytes!("../icons/skemer.png"))?;
+    let icon = tray_icon(false)?;
 
     TrayIconBuilder::with_id("main")
         .icon(icon)
@@ -52,7 +73,70 @@ pub fn setup(app: &App) -> Result<(), Box<dyn Error>> {
         })
         .build(app)?;
 
+    spawn_theme_watcher(app.handle().clone());
+
     Ok(())
+}
+
+fn tray_icon(light_theme: bool) -> Result<Image<'static>, Box<dyn Error>> {
+    let bytes = if light_theme {
+        TRAY_ICON_LIGHT
+    } else {
+        TRAY_ICON_DARK
+    };
+    Ok(Image::from_bytes(bytes)?)
+}
+
+fn is_light_scheme(value: &zbus::zvariant::OwnedValue) -> bool {
+    value
+        .downcast_ref::<u32>()
+        .map(|scheme| scheme == 2)
+        .unwrap_or(false)
+}
+
+fn apply_tray_icon(app: &AppHandle, light_theme: bool) {
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
+    match tray_icon(light_theme) {
+        Ok(icon) => {
+            if let Err(error) = tray.set_icon(Some(icon)) {
+                tracing::warn!("could not update the tray icon: {error}");
+            }
+        }
+        Err(error) => tracing::warn!("could not load the tray icon: {error}"),
+    }
+}
+
+/// Follow the desktop color scheme so the tray glyph stays visible on light
+/// panels. Falls back to the white glyph when the portal is unavailable.
+fn spawn_theme_watcher(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let Ok(connection) = zbus::Connection::session().await else {
+            return;
+        };
+        let Ok(proxy) = PortalSettingsProxy::new(&connection).await else {
+            return;
+        };
+        let mut changes = match proxy.receive_setting_changed().await {
+            Ok(changes) => changes,
+            Err(_) => return,
+        };
+        if let Ok(value) = proxy
+            .read("org.freedesktop.appearance", "color-scheme")
+            .await
+        {
+            apply_tray_icon(&app, is_light_scheme(&value));
+        }
+        while let Some(message) = changes.next().await {
+            let Ok(args) = message.args() else {
+                continue;
+            };
+            if args.namespace == "org.freedesktop.appearance" && args.key == "color-scheme" {
+                apply_tray_icon(&app, is_light_scheme(&args.value));
+            }
+        }
+    });
 }
 
 /// Spawn the window child, or raise it if it is already running.
