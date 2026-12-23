@@ -1,4 +1,4 @@
-export type UpdateSource = "system" | "flatpak-system" | "flatpak-user";
+export type UpdateSource = "system" | "flatpak-system" | "flatpak-user" | "npm";
 
 export interface UpdateItem {
   id: string;
@@ -30,6 +30,7 @@ export interface Settings {
   close_to_tray: boolean;
   include_flatpak_system: boolean;
   include_flatpak_user: boolean;
+  include_npm: boolean;
 }
 
 export type PackageAction = "install" | "remove";
@@ -129,6 +130,7 @@ export const SOURCE_LABELS: Record<UpdateSource, string> = {
   system: "System",
   "flatpak-system": "Flatpak system",
   "flatpak-user": "Flatpak user",
+  npm: "npm global",
 };
 
 export function sourceLabel(source: UpdateSource): string {

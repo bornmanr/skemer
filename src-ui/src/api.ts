@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: Settings = {
   close_to_tray: true,
   include_flatpak_system: true,
   include_flatpak_user: true,
+  include_npm: true,
 };
 
 export const isTauri =
@@ -177,7 +178,24 @@ function demoPlan(): import("./types").UpdatePlan {
     warning: null,
   }));
 
-  const all: UpdateItem[] = [...items, ...flatpak];
+  const npm = [
+    ["typescript", "5.9.2", "5.9.3", "Global npm package (latest 6.0.0)"],
+    ["@tauri-apps/cli", "2.8.0", "2.9.1", "Global npm package"],
+  ].map(([name, current, next, summary]) => ({
+    id: `npm:${name}`,
+    source: "npm" as const,
+    name: String(name),
+    repo: "npm",
+    current_version: String(current),
+    new_version: String(next),
+    download_bytes: 0,
+    installed_bytes: 0,
+    summary: String(summary),
+    reboot_suggested: false,
+    warning: null,
+  }));
+
+  const all: UpdateItem[] = [...items, ...flatpak, ...npm];
   return {
     items: all,
     total_download_bytes: all.reduce((sum, item) => sum + item.download_bytes, 0),

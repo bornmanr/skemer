@@ -43,7 +43,7 @@ import {
 } from "./browse";
 import { iconSvg } from "./icons";
 
-type ActiveTab = "system" | "flatpak";
+type ActiveTab = "system" | "flatpak" | "npm";
 type View = "updates" | "browse";
 
 interface State {
@@ -81,7 +81,7 @@ const state: State = {
   plan: null,
   active: "system",
   view: "updates",
-  selected: new Set(["system", "flatpak-system", "flatpak-user"]),
+  selected: new Set(["system", "flatpak-system", "flatpak-user", "npm"]),
   detail: null,
   settings: DEFAULT_SETTINGS,
   loading: false,
@@ -136,6 +136,9 @@ function itemsForTab(tab: ActiveTab): UpdateItem[] {
   if (tab === "system") {
     return state.plan.items.filter((item) => item.source === "system");
   }
+  if (tab === "npm") {
+    return state.plan.items.filter((item) => item.source === "npm");
+  }
   return state.plan.items.filter(
     (item) => item.source === "flatpak-system" || item.source === "flatpak-user",
   );
@@ -163,6 +166,8 @@ function applySettingsToSelection(settings: Settings): void {
   else state.selected.delete("flatpak-system");
   if (settings.include_flatpak_user) state.selected.add("flatpak-user");
   else state.selected.delete("flatpak-user");
+  if (settings.include_npm) state.selected.add("npm");
+  else state.selected.delete("npm");
 }
 
 function packageIconHtml(name: string, installed: boolean): string {
@@ -171,6 +176,11 @@ function packageIconHtml(name: string, installed: boolean): string {
     return `<span class="pkg-ico installed"><img src="${escapeHtml(source)}" alt=""></span>`;
   }
   return `<span class="pkg-ico ${installed ? "installed" : ""}">${iconSvg("all")}</span>`;
+}
+
+function itemSize(item: UpdateItem): string {
+  if (item.source === "npm" && item.download_bytes === 0) return "—";
+  return formatBytes(item.download_bytes);
 }
 
 function rowHtml(item: UpdateItem, detail: UpdateItem | undefined): string {
@@ -185,7 +195,7 @@ function rowHtml(item: UpdateItem, detail: UpdateItem | undefined): string {
         </span>
       </span>
       <span class="ver"><span>${escapeHtml(item.current_version)}</span><span class="arrow">→</span><span class="new">${escapeHtml(item.new_version)}</span></span>
-      <span class="size">${formatBytes(item.download_bytes)}</span>
+      <span class="size">${itemSize(item)}</span>
     </button>`;
 }
 
@@ -315,12 +325,34 @@ function updatesView(
         <button class="tab ${state.active === "flatpak" ? "active" : ""}" data-tab="flatpak">
           Flatpak <span class="count-pill">${tabCount("flatpak")}</span>
         </button>
+        <button class="tab ${state.active === "npm" ? "active" : ""}" data-tab="npm">
+          npm <span class="count-pill">${tabCount("npm")}</span>
+        </button>
       </nav>
 
       <section class="workspace ${state.applying ? "hidden" : ""}">
         <div class="panel list-panel">
           ${
-            state.active === "system"
+            state.active === "npm"
+              ? `
+                <div class="list-head">
+                  <label class="source-toggle">
+                    <input type="checkbox" data-toggle-source="npm" ${state.selected.has("npm") ? "checked" : ""}>
+                    Include npm
+                  </label>
+                  <span>Version</span>
+                  <span class="right">Size</span>
+                </div>
+                <div class="list">
+                  ${
+                    itemsForTab("npm").length === 0
+                      ? `<div class="empty"><strong>Nothing to update</strong>User-owned global npm packages are up to date.</div>`
+                      : itemsForTab("npm")
+                          .map((item) => rowHtml(item, detail))
+                          .join("")
+                  }
+                </div>`
+              : state.active === "system"
               ? `
                 <div class="list-head">
                   <label class="source-toggle">
@@ -376,7 +408,7 @@ function updatesView(
                 <p class="desc">This update moves <b>${escapeHtml(detail.name)}</b> from <code>${escapeHtml(detail.current_version)}</code> to <code>${escapeHtml(detail.new_version)}</code>.</p>
                 <dl class="kv">
                   <dt>Source</dt><dd>${escapeHtml(sourceLabel(detail.source))}</dd>
-                  <dt>Download</dt><dd>${formatBytes(detail.download_bytes)}</dd>
+                  <dt>Download</dt><dd>${itemSize(detail)}</dd>
                   <dt>Reboot</dt><dd>${detail.reboot_suggested ? "Suggested" : "No"}</dd>
                 </dl>
                 ${detail.reboot_suggested ? `<div class="warn">Reboot suggested after updating. The system keeps running until you reboot.</div>` : ""}
@@ -573,6 +605,7 @@ function settingsView(): string {
       <label><input type="checkbox" id="setting-close-to-tray" ${state.settings.close_to_tray ? "checked" : ""}> Close to tray</label>
       <label><input type="checkbox" id="setting-flatpak-system" ${state.settings.include_flatpak_system ? "checked" : ""}> Include Flatpak system</label>
       <label><input type="checkbox" id="setting-flatpak-user" ${state.settings.include_flatpak_user ? "checked" : ""}> Include Flatpak user</label>
+      <label><input type="checkbox" id="setting-npm" ${state.settings.include_npm ? "checked" : ""}> Include global npm packages</label>
 
       <h3 class="settings-heading">Repositories</h3>
       ${
@@ -1105,6 +1138,7 @@ async function saveSettingsFromForm(): Promise<void> {
   const closeToTray = document.querySelector<HTMLInputElement>("#setting-close-to-tray");
   const flatpakSystem = document.querySelector<HTMLInputElement>("#setting-flatpak-system");
   const flatpakUser = document.querySelector<HTMLInputElement>("#setting-flatpak-user");
+  const npmInclude = document.querySelector<HTMLInputElement>("#setting-npm");
 
   state.settings = {
     check_interval_hours: Number(interval?.value ?? 6),
@@ -1113,6 +1147,7 @@ async function saveSettingsFromForm(): Promise<void> {
     close_to_tray: Boolean(closeToTray?.checked),
     include_flatpak_system: Boolean(flatpakSystem?.checked),
     include_flatpak_user: Boolean(flatpakUser?.checked),
+    include_npm: Boolean(npmInclude?.checked),
   };
 
   try {

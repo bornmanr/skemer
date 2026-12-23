@@ -4,10 +4,12 @@ mod cli;
 mod commands;
 mod flatpak;
 mod helper;
+mod npm;
 mod package_icons;
 mod planner;
 mod state;
 mod tray;
+mod user_job;
 
 use skemer_core::Settings;
 

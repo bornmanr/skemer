@@ -55,7 +55,8 @@ fn run_check(arguments: Vec<String>) {
     let settings = Settings::load().unwrap_or_default();
     match helper::check_blocking() {
         Ok(mut plan) => {
-            let warnings = crate::flatpak::add_flatpak(&mut plan, &settings);
+            let mut warnings = crate::flatpak::add_flatpak(&mut plan, &settings);
+            warnings.extend(crate::npm::add_npm(&mut plan, &settings));
             plan.warnings.extend(warnings);
             print_plan(&plan, json);
         }

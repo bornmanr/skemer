@@ -16,6 +16,7 @@ pub struct Settings {
     pub close_to_tray: bool,
     pub include_flatpak_system: bool,
     pub include_flatpak_user: bool,
+    pub include_npm: bool,
 }
 
 impl Default for Settings {
@@ -27,6 +28,7 @@ impl Default for Settings {
             close_to_tray: true,
             include_flatpak_system: true,
             include_flatpak_user: true,
+            include_npm: true,
         }
     }
 }
@@ -113,6 +115,7 @@ mod tests {
         assert!(settings.close_to_tray);
         assert!(settings.include_flatpak_system);
         assert!(settings.include_flatpak_user);
+        assert!(settings.include_npm);
     }
 
     #[test]

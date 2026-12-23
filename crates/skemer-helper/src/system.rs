@@ -432,6 +432,9 @@ pub async fn apply_streaming(
     if request.sources.contains(&UpdateSource::FlatpakUser) {
         anyhow::bail!("Flatpak user updates run in the user session");
     }
+    if request.sources.contains(&UpdateSource::Npm) {
+        anyhow::bail!("npm global updates run in the user session");
+    }
     if request.sources.is_empty() {
         return Ok(empty_outcome());
     }
@@ -1823,6 +1826,22 @@ mod tests {
     async fn flatpak_user_is_rejected_by_the_helper() {
         let (tx, _rx) = mpsc::channel(4);
         let request = request(&[UpdateSource::FlatpakUser], &[]);
+        let result = apply_streaming(
+            &request,
+            false,
+            "/bin/true",
+            "/bin/true",
+            tx,
+            CancelHandle::default(),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn npm_global_is_rejected_by_the_helper() {
+        let (tx, _rx) = mpsc::channel(4);
+        let request = request(&[UpdateSource::Npm], &[]);
         let result = apply_streaming(
             &request,
             false,
