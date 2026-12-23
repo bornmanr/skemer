@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <g fill="#ffffff">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="#1b1f27"/>
+  <g transform="translate(6.4 7.8) scale(4.8)"><g fill="#ffffff">
     <path fill-rule="evenodd" d="M7 4.2a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 1.9a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2z"/>
     <path fill-rule="evenodd" d="M17 4.2a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 1.9a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2z"/>
     <g fill="none" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round">
@@ -7,5 +8,5 @@
     </g>
     <path fill-rule="evenodd" d="M12 6.6c3.8 0 6.6 2.9 6.4 6.4-0.2 3.1-2.8 5.6-6.4 6.2-3.6-0.6-6.2-3.1-6.4-6.2C5.4 9.5 8.2 6.6 12 6.6zm-2.9 5.9a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 0 0 0-1.8zm5.8 0a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 0 0 0-1.8z"/>
     <path d="M12 16.2c0.7 0 1.1 0.5 0.9 1l-0.5 0.9c-0.1 0.2-0.4 0.2-0.6 0l-0.7-0.9c-0.3-0.5 0.2-1 0.9-1z"/>
-  </g>
+  </g></g>
 </svg>
