@@ -585,9 +585,9 @@ fn failed(error: impl std::fmt::Display) -> fdo::Error {
 }
 
 pub async fn serve() -> Result<()> {
-    let _connection = connection::Builder::system()?
-        .name("org.veldmuislinux.skemer")?
-        .serve_at("/org/veldmuislinux/skemer", SkemerService::default())?
+    let _connection = connection::Builder::system()
+        .name("org.veldmuislinux.skemer")
+        .serve_at("/org/veldmuislinux/skemer", SkemerService::default())
         .build()
         .await?;
 
@@ -605,7 +605,6 @@ mod tests {
     #[ignore = "needs a session bus"]
     async fn check_round_trips_over_dbus() {
         let connection = connection::Builder::session()
-            .expect("session bus")
             .build()
             .await
             .expect("connect");

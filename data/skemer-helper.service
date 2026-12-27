@@ -8,6 +8,7 @@ BusName=org.veldmuislinux.skemer
 ExecStart=/usr/lib/skemer/skemer-helper
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 Environment=LC_ALL=C
+Environment=RUST_LOG=warn,skemer_helper=info,audit=info
 UMask=0022
 
 # State lives under /var/lib/skemer (backups, mode 0700).
@@ -26,7 +27,9 @@ TemporaryFileSystem=/home /root /run/user
 
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
-ProtectKernelModules=yes
+# Do not enable ProtectKernelModules: it mounts an empty read-only tmpfs over
+# /usr/lib/modules, which makes libalpm reject kernel package updates as
+# read-only/not enough disk space. CAP_SYS_MODULE is dropped below instead.
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
