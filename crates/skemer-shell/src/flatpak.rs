@@ -173,6 +173,7 @@ pub async fn apply_user(app: &AppHandle) -> Result<ApplyOutcome> {
         log_tail: log,
         error,
         candidates: Vec::new(),
+        helper_updated: None,
     })
 }
 

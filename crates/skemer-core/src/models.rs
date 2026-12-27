@@ -120,6 +120,9 @@ pub struct ApplyOutcome {
     /// UI; the helper validates any proposed hold with libalpm.
     #[serde(default)]
     pub candidates: Vec<String>,
+    /// Version the helper updated itself to before asking the user to retry.
+    #[serde(default)]
+    pub helper_updated: Option<String>,
 }
 
 /// Result of validating a proposed hold with libalpm.
@@ -322,6 +325,9 @@ pub struct PackageOutcome {
     pub log_tail: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// Version the helper updated itself to before asking the user to retry.
+    #[serde(default)]
+    pub helper_updated: Option<String>,
 }
 
 /// One repository as the helper sees it.

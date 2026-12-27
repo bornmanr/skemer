@@ -222,8 +222,12 @@ impl SkemerService {
                 log_tail: String::new(),
                 error: Some(error.to_string()),
                 candidates: Vec::new(),
+                helper_updated: None,
             },
         };
+        if outcome.helper_updated.is_some() {
+            schedule_helper_exit();
+        }
 
         tracing::info!(
             target: "audit",
@@ -358,8 +362,12 @@ impl SkemerService {
                 reboot_suggested: false,
                 log_tail: String::new(),
                 error: Some(error.to_string()),
+                helper_updated: None,
             },
         };
+        if outcome.helper_updated.is_some() {
+            schedule_helper_exit();
+        }
 
         tracing::info!(
             target: "audit",
@@ -582,6 +590,17 @@ async fn connection_uid(connection: &Connection, sender: &str) -> Result<u32, zb
 
 fn failed(error: impl std::fmt::Display) -> fdo::Error {
     fdo::Error::Failed(error.to_string())
+}
+
+/// After the response is on the bus, exit so the next retry D-Bus-activates
+/// the helper with the newly installed unit and namespace. The package
+/// post-install script normally restarts it too, but this covers an install
+/// script that cannot schedule that from inside the helper's sandbox.
+fn schedule_helper_exit() {
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        std::process::exit(0);
+    });
 }
 
 pub async fn serve() -> Result<()> {

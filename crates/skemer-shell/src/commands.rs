@@ -197,6 +197,7 @@ fn empty_outcome() -> ApplyOutcome {
         log_tail: String::new(),
         error: None,
         candidates: Vec::new(),
+        helper_updated: None,
     }
 }
 
@@ -209,5 +210,6 @@ fn failure_outcome(error: String) -> ApplyOutcome {
         log_tail: String::new(),
         error: Some(error),
         candidates: Vec::new(),
+        helper_updated: None,
     }
 }
