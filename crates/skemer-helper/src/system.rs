@@ -111,11 +111,23 @@ fn refresh_due(last: Option<Instant>, now: Instant) -> bool {
 }
 
 fn refresh_databases_with(pacman: &str) -> Result<()> {
-    let output = StdCommand::new(pacman)
-        .args(["-Sy", "--noconfirm", "--color", "never"])
-        .env("LC_ALL", "C")
-        .output()
-        .with_context(|| format!("run {pacman} -Sy"))?;
+    let mut attempts = 0;
+    let output = loop {
+        match StdCommand::new(pacman)
+            .args(["-Sy", "--noconfirm", "--color", "never"])
+            .env("LC_ALL", "C")
+            .output()
+        {
+            Ok(output) => break output,
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempts < 5 => {
+                // A freshly written test helper (or a pacman binary being
+                // replaced) can be briefly busy. Retry for a short moment.
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error).with_context(|| format!("run {pacman} -Sy")),
+        }
+    };
 
     if output.status.success() {
         return Ok(());
