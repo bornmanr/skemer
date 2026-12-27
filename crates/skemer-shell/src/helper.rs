@@ -9,8 +9,7 @@ use tauri::Emitter;
 #[zbus::proxy(
     default_service = "org.veldmuislinux.skemer",
     default_path = "/org/veldmuislinux/skemer",
-    interface = "org.veldmuislinux.skemer",
-    gen_blocking = true
+    interface = "org.veldmuislinux.skemer"
 )]
 trait SkemerHelper {
     async fn check(&self) -> zbus::Result<String>;
@@ -279,8 +278,18 @@ pub async fn cancel() -> Result<()> {
 
 /// Blocking plan read for the CLI.
 pub fn check_blocking() -> Result<UpdatePlan> {
-    let connection = zbus::blocking::Connection::system().context("connect to the system bus")?;
-    let proxy = SkemerHelperProxyBlocking::new(&connection).context("connect to skemer-helper")?;
-    let reply = proxy.check().context("call skemer-helper Check")?;
-    serde_json::from_str(&reply).context("parse the update plan")
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("start the async runtime")?;
+    runtime.block_on(async {
+        let connection = zbus::Connection::system()
+            .await
+            .context("connect to the system bus")?;
+        let proxy = SkemerHelperProxy::new(&connection)
+            .await
+            .context("connect to skemer-helper")?;
+        let reply = proxy.check().await.context("call skemer-helper Check")?;
+        serde_json::from_str(&reply).context("parse the update plan")
+    })
 }

@@ -20,14 +20,14 @@ const TRAY_ICON_LIGHT: &[u8] = include_bytes!("../icons/tray-light.png");
     default_path = "/org/freedesktop/portal/desktop"
 )]
 trait PortalSettings {
-    async fn read(&self, namespace: &str, key: &str) -> zbus::Result<zbus::zvariant::OwnedValue>;
+    async fn read(&self, namespace: &str, key: &str) -> zbus::Result<zbus::OwnedVariant>;
 
     #[zbus(signal)]
     async fn setting_changed(
         &self,
         namespace: String,
         key: String,
-        value: zbus::zvariant::OwnedValue,
+        value: zbus::OwnedVariant,
     ) -> zbus::Result<()>;
 }
 
@@ -87,7 +87,7 @@ fn tray_icon(light_theme: bool) -> Result<Image<'static>, Box<dyn Error>> {
     Ok(Image::from_bytes(bytes)?)
 }
 
-fn is_light_scheme(value: &zbus::zvariant::OwnedValue) -> bool {
+fn is_light_scheme(value: &zbus::OwnedVariant) -> bool {
     value
         .downcast_ref::<u32>()
         .map(|scheme| scheme == 2)

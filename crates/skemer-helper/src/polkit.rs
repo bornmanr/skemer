@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use zbus::zvariant::Value;
 use zbus::Connection;
+use zbus::Variant;
 
 pub const APPLY_ACTION: &str = "org.veldmuislinux.skemer.apply";
 pub const REFRESH_DATABASES_ACTION: &str = "org.veldmuislinux.skemer.refresh-databases";
@@ -35,7 +35,8 @@ pub async fn check(
         .await
         .context("connect to the polkit authority")?;
 
-    let subject_details: HashMap<&str, Value<'_>> = HashMap::from([("name", Value::from(sender))]);
+    let subject_details: HashMap<&str, Variant<'_>> =
+        HashMap::from([("name", Variant::from(sender))]);
     let subject = ("system-bus-name", subject_details);
     let details: HashMap<&str, &str> = HashMap::new();
     let flags = u32::from(allow_interaction);
