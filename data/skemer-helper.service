@@ -19,11 +19,13 @@ StateDirectoryMode=0700
 # stay writable; the rest of the filesystem is read-only. Hide the real home
 # directories behind empty writable tmpfs instances so pacman hooks such as
 # systemd-tmpfiles can adjust /home, /root and /run/user without touching user
-# data or logging read-only failures.
+# data or logging read-only failures. /tmp also gets a private writable tmpfs:
+# under ProtectSystem=strict it is read-only otherwise, which breaks hooks that
+# create temporary files there (dkms mktemp, mkinitcpio working directory).
 ProtectSystem=strict
 ReadWritePaths=/etc /usr /var
 ReadWritePaths=-/boot -/efi -/opt -/srv
-TemporaryFileSystem=/home /root /run/user
+TemporaryFileSystem=/home /root /run/user /tmp
 
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
