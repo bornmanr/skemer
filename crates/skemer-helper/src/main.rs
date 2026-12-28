@@ -38,6 +38,31 @@ mod tests {
         directives
     }
 
+    fn writable_mounts(entries: &[(String, String)], key: &str) -> Vec<String> {
+        entries
+            .iter()
+            .filter(|(entry_key, _)| entry_key == key)
+            .flat_map(|(_, value)| value.split_whitespace())
+            .filter_map(|path| {
+                let path = path.strip_prefix('-').unwrap_or(path);
+                let path = path.split(':').next().unwrap_or(path);
+                (!path.is_empty()).then(|| path.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn helper_service_unit_keeps_tmp_writable() {
+        let entries = directives(SERVICE_UNIT);
+        let mut writable = writable_mounts(&entries, "ReadWritePaths");
+        writable.extend(writable_mounts(&entries, "TemporaryFileSystem"));
+        assert!(
+            writable.iter().any(|path| path == "/tmp"),
+            "ProtectSystem=strict leaves /tmp read-only unless ReadWritePaths or \
+             TemporaryFileSystem makes it writable; dkms mktemp and mkinitcpio then fail"
+        );
+    }
+
     #[test]
     fn helper_service_unit_does_not_hide_kernel_modules() {
         let entries = directives(SERVICE_UNIT);
