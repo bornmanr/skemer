@@ -94,6 +94,7 @@ export interface PackageOutcome {
   reboot_suggested: boolean;
   log_tail: string;
   error: string | null;
+  helper_updated: string | null;
 }
 
 export interface RepositoryInfo {
@@ -123,6 +124,7 @@ export interface ApplyOutcome {
   log_tail: string;
   error: string | null;
   candidates: string[];
+  helper_updated: string | null;
 }
 
 export const SOURCE_LABELS: Record<UpdateSource, string> = {

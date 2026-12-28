@@ -869,6 +869,10 @@ async function apply(): Promise<void> {
     state.applying = false;
     if (outcome.cancelled) {
       state.notice = "Update cancelled.";
+    } else if (outcome.helper_updated) {
+      state.notice =
+        outcome.error ??
+        `Skemer was updated to ${outcome.helper_updated}. Retry the update to apply the remaining packages.`;
     } else if (!outcome.success) {
       state.error = outcome.error ?? "The update did not complete.";
     } else {
@@ -1013,6 +1017,10 @@ async function confirmPreview(): Promise<void> {
     state.applying = false;
     if (outcome.cancelled) {
       state.notice = `${packageActionLabel(preview.action)} cancelled.`;
+    } else if (outcome.helper_updated) {
+      state.notice =
+        outcome.error ??
+        `Skemer was updated to ${outcome.helper_updated}. Retry the transaction.`;
     } else if (!outcome.success) {
       state.error = outcome.error ?? "The transaction did not complete.";
     } else {

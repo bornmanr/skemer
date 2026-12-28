@@ -31,6 +31,18 @@ pub const PACMAN_BIN: &str = "/usr/bin/pacman";
 pub const FLATPAK_BIN: &str = "/usr/bin/flatpak";
 const PACMAN_CONF_BIN: &str = "/usr/bin/pacman-conf";
 
+const HELPER_BINARY_PATH: &str = "usr/lib/skemer/skemer-helper";
+const HELPER_SERVICE_PATH: &str = "usr/lib/systemd/system/skemer-helper.service";
+
+/// A pending upgrade for the package that owns the running helper. Updating
+/// it alone can replace a restrictive service unit without touching a blocked
+/// system transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HelperUpdate {
+    package: String,
+    version: String,
+}
+
 /// Sync databases are metadata, not a transaction. Coalesce rapid checks so a
 /// local user cannot turn every check into a mirror download.
 const DATABASE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -180,6 +192,69 @@ pub enum ApplyEvent {
     Log(String),
 }
 
+fn installed_helper_package(alpm: &Alpm) -> Option<String> {
+    alpm.localdb().pkgs().iter().find_map(|package| {
+        let owns_helper = package.files().files().iter().any(|file| {
+            let name = file.name();
+            name == HELPER_BINARY_PATH.as_bytes() || name == HELPER_SERVICE_PATH.as_bytes()
+        });
+        owns_helper.then(|| package.name().to_string())
+    })
+}
+
+fn pending_helper_update(holds: &[String]) -> Option<HelperUpdate> {
+    let handle = SystemHandle::open().ok()?;
+    let package = installed_helper_package(&handle.alpm)?;
+    if holds.iter().any(|hold| hold == &package) {
+        return None;
+    }
+    let local = handle.alpm.localdb().pkg(package.as_str()).ok()?;
+    let candidate = local.sync_new_version(handle.alpm.syncdbs())?;
+    if candidate.should_ignore() || local.should_ignore() {
+        return None;
+    }
+    Some(HelperUpdate {
+        package,
+        version: candidate.version().to_string(),
+    })
+}
+
+fn is_read_only_mount_failure(log: &str) -> bool {
+    log.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("mounted read only") || lower.contains("mounted read-only")
+    })
+}
+
+async fn update_helper_package(
+    pacman: &str,
+    update: &HelperUpdate,
+    holds: &[String],
+    events: mpsc::Sender<ApplyEvent>,
+    cancel: CancelHandle,
+) -> Result<ChildOutcome> {
+    let mut command = tokio::process::Command::new(pacman);
+    command
+        .arg("-S")
+        .arg("--noconfirm")
+        .arg("--color")
+        .arg("never")
+        .arg("--needed");
+    if !holds.is_empty() {
+        command.arg("--ignore").arg(holds.join(","));
+    }
+    command.arg(&update.package).env("LC_ALL", "C");
+    run_child(
+        command,
+        &format!("{pacman} -S {}", update.package),
+        0,
+        pacman_progress,
+        events,
+        cancel,
+    )
+    .await
+}
+
 struct ChildOutcome {
     success: bool,
     cancelled: bool,
@@ -307,6 +382,7 @@ async fn apply_system(
     request: &ApplyRequest,
     reboot_suggested: bool,
     pacman: &str,
+    helper_update: Option<HelperUpdate>,
     events: mpsc::Sender<ApplyEvent>,
     cancel: CancelHandle,
 ) -> Result<ApplyOutcome> {
@@ -331,25 +407,66 @@ async fn apply_system(
         command.arg("--ignore").arg(holds.join(","));
     }
 
-    let outcome = run_child(
+    let mut outcome = run_child(
         command,
         &format!("{pacman} -Syu"),
         0,
         pacman_progress,
         events.clone(),
-        cancel,
+        cancel.clone(),
     )
     .await?;
 
-    let candidates = if outcome.success || outcome.cancelled {
+    let mut error = plan::command_error(outcome.error.clone(), &outcome.log);
+    let mut cancelled = outcome.cancelled;
+    let mut helper_updated = None;
+    let mut candidates = if outcome.success || outcome.cancelled {
         Vec::new()
     } else {
         plan::hold_candidates_from_error(&outcome.log)
     };
+
+    if !outcome.success && !outcome.cancelled && is_read_only_mount_failure(&outcome.log) {
+        if let Some(update) = helper_update {
+            emit(
+                &events,
+                ApplyEvent::Progress {
+                    percent: outcome.percent,
+                    message: format!("Updating Skemer to {}", update.version),
+                },
+            )
+            .await;
+            let self_outcome =
+                update_helper_package(pacman, &update, &holds, events.clone(), cancel).await?;
+            outcome.log = combine_logs(outcome.log, self_outcome.log);
+            candidates.clear();
+            if self_outcome.cancelled {
+                cancelled = true;
+                error = Some("Update cancelled.".to_string());
+            } else if self_outcome.success {
+                error = Some(format!(
+                    "Skemer was updated to {}. Retry the update to apply the remaining packages.",
+                    update.version
+                ));
+                helper_updated = Some(update.version);
+            } else {
+                let base = error.unwrap_or_else(|| "the update failed".to_string());
+                let detail = self_outcome
+                    .error
+                    .unwrap_or_else(|| "the update failed".to_string());
+                error = Some(format!(
+                    "{base}. Could not update Skemer automatically: {detail}"
+                ));
+            }
+        }
+    }
+
     let message = if outcome.success {
         "System updated"
-    } else if outcome.cancelled {
+    } else if cancelled {
         "Update cancelled"
+    } else if helper_updated.is_some() {
+        "Skemer updated; retry the update"
     } else {
         "Update failed"
     };
@@ -360,15 +477,15 @@ async fn apply_system(
         })
         .await;
 
-    let error = plan::command_error(outcome.error, &outcome.log);
     Ok(ApplyOutcome {
         success: outcome.success,
-        cancelled: outcome.cancelled,
+        cancelled,
         held_packages: holds,
         reboot_suggested,
         log_tail: outcome.log,
         error,
         candidates,
+        helper_updated,
     })
 }
 
@@ -427,6 +544,7 @@ async fn apply_flatpak(
         log_tail: outcome.log,
         error: outcome.error,
         candidates: Vec::new(),
+        helper_updated: None,
     })
 }
 
@@ -455,10 +573,15 @@ pub async fn apply_streaming(
     let mut reboot_suggested = reboot_suggested;
 
     if system_selected {
+        let holds = request.holds.clone();
+        let helper_update = tokio::task::spawn_blocking(move || pending_helper_update(&holds))
+            .await
+            .unwrap_or(None);
         let outcome = apply_system(
             request,
             reboot_suggested,
             pacman,
+            helper_update,
             events.clone(),
             cancel.clone(),
         )
@@ -485,6 +608,7 @@ pub async fn apply_streaming(
                 log_tail: log,
                 error: outcome.error,
                 candidates: Vec::new(),
+                helper_updated: None,
             });
         }
     }
@@ -504,6 +628,7 @@ pub async fn apply_streaming(
         log_tail: log,
         error: None,
         candidates: Vec::new(),
+        helper_updated: None,
     })
 }
 
@@ -530,6 +655,7 @@ fn empty_outcome() -> ApplyOutcome {
         log_tail: String::new(),
         error: None,
         candidates: Vec::new(),
+        helper_updated: None,
     }
 }
 
@@ -1151,18 +1277,74 @@ pub async fn apply_packages(
         .stderr(Stdio::piped());
 
     let reboot_suggested = preview.reboot_suggested;
+    let helper_update = if request.action == PackageAction::Install {
+        tokio::task::spawn_blocking(|| pending_helper_update(&[]))
+            .await
+            .unwrap_or(None)
+    } else {
+        None
+    };
 
-    let outcome = run_child(command, &label, 0, pacman_progress, events, cancel).await?;
+    let mut outcome = run_child(
+        command,
+        &label,
+        0,
+        pacman_progress,
+        events.clone(),
+        cancel.clone(),
+    )
+    .await?;
+    let mut error = plan::command_error(outcome.error.clone(), &outcome.log);
+    let mut cancelled = outcome.cancelled;
+    let mut helper_updated = None;
 
-    let error = plan::command_error(outcome.error, &outcome.log);
+    if request.action == PackageAction::Install
+        && !outcome.success
+        && !outcome.cancelled
+        && is_read_only_mount_failure(&outcome.log)
+    {
+        if let Some(update) = helper_update {
+            emit(
+                &events,
+                ApplyEvent::Progress {
+                    percent: outcome.percent,
+                    message: format!("Updating Skemer to {}", update.version),
+                },
+            )
+            .await;
+            let self_outcome =
+                update_helper_package(PACMAN_BIN, &update, &[], events.clone(), cancel).await?;
+            outcome.log = combine_logs(outcome.log, self_outcome.log);
+            if self_outcome.cancelled {
+                cancelled = true;
+                error = Some("Update cancelled.".to_string());
+            } else if self_outcome.success {
+                error = Some(format!(
+                    "Skemer was updated to {}. Retry the transaction.",
+                    update.version
+                ));
+                helper_updated = Some(update.version);
+            } else {
+                let base = error.unwrap_or_else(|| "the transaction failed".to_string());
+                let detail = self_outcome
+                    .error
+                    .unwrap_or_else(|| "the transaction failed".to_string());
+                error = Some(format!(
+                    "{base}. Could not update Skemer automatically: {detail}"
+                ));
+            }
+        }
+    }
+
     Ok(PackageOutcome {
         success: outcome.success,
-        cancelled: outcome.cancelled,
+        cancelled,
         action: request.action,
         names,
         reboot_suggested,
         log_tail: outcome.log,
         error,
+        helper_updated,
     })
 }
 
@@ -1738,6 +1920,160 @@ mod tests {
             outcome.candidates,
             vec!["mpv".to_string(), "mpv-old".to_string()]
         );
+    }
+
+    #[test]
+    fn read_only_mount_failure_is_detected() {
+        let log = "error: Partition /usr/lib/modules is mounted read only\n\
+                   error: not enough free disk space\n\
+                   error: failed to commit transaction (not enough free disk space)";
+        assert!(is_read_only_mount_failure(log));
+        assert!(is_read_only_mount_failure(
+            "error: Partition /usr/lib/modules is mounted read-only"
+        ));
+        assert!(!is_read_only_mount_failure(
+            "error: failed to commit transaction (conflicting files)"
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_only_mount_failure_updates_the_helper_and_asks_retry() {
+        let marker =
+            std::env::temp_dir().join(format!("skemer-helper-update-{}", std::process::id()));
+        let script = fake_pacman(&format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             case \"$1\" in\n\
+               -Syu)\n\
+                 echo 'error: Partition /usr/lib/modules is mounted read only' >&2\n\
+                 echo 'error: not enough free disk space' >&2\n\
+                 echo 'error: failed to commit transaction (not enough free disk space)' >&2\n\
+                 exit 1\n\
+                 ;;\n\
+               -S)\n\
+                 echo ':: Processing package changes...'\n\
+                 echo '(1/1) upgrading veldmuis-skemer'\n\
+                 exit 0\n\
+                 ;;\n\
+               *) exit 2 ;;\n\
+             esac\n",
+            marker.display()
+        ));
+        let (tx, mut rx) = mpsc::channel(64);
+        let outcome = apply_system(
+            &request(&[UpdateSource::System], &[]),
+            false,
+            script.to_str().expect("script path"),
+            Some(HelperUpdate {
+                package: "veldmuis-skemer".to_string(),
+                version: "0.2.9-4".to_string(),
+            }),
+            tx,
+            CancelHandle::default(),
+        )
+        .await
+        .expect("apply");
+        let events = drain(&mut rx).await;
+
+        assert!(!outcome.success);
+        assert!(!outcome.cancelled);
+        assert_eq!(outcome.helper_updated.as_deref(), Some("0.2.9-4"));
+        assert!(outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Retry the update")));
+        assert!(outcome.log_tail.contains("upgrading veldmuis-skemer"));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ApplyEvent::Progress { message, .. }
+                if message.contains("Updating Skemer to 0.2.9-4")
+        )));
+
+        let calls = fs::read_to_string(&marker).expect("calls");
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            vec![
+                "-Syu --noconfirm --color never",
+                "-S --noconfirm --color never --needed veldmuis-skemer"
+            ]
+        );
+        fs::remove_file(marker).ok();
+    }
+
+    #[tokio::test]
+    async fn read_only_mount_failure_without_a_pending_helper_update_is_unchanged() {
+        let marker =
+            std::env::temp_dir().join(format!("skemer-no-helper-update-{}", std::process::id()));
+        let script = fake_pacman(&format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{}'\n\
+             echo 'error: Partition /usr/lib/modules is mounted read only' >&2\n\
+             echo 'error: failed to commit transaction (not enough free disk space)' >&2\n\
+             exit 1\n",
+            marker.display()
+        ));
+        let (tx, mut rx) = mpsc::channel(64);
+        let outcome = apply_system(
+            &request(&[UpdateSource::System], &[]),
+            false,
+            script.to_str().expect("script path"),
+            None,
+            tx,
+            CancelHandle::default(),
+        )
+        .await
+        .expect("apply");
+        let _ = drain(&mut rx).await;
+
+        assert!(!outcome.success);
+        assert_eq!(outcome.helper_updated, None);
+        assert!(outcome
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("not enough free disk space")));
+        let calls = fs::read_to_string(&marker).expect("calls");
+        assert_eq!(calls.lines().count(), 1);
+        fs::remove_file(marker).ok();
+    }
+
+    #[tokio::test]
+    async fn failed_helper_update_reports_the_original_failure() {
+        let script = fake_pacman(
+            "#!/bin/sh\n\
+             case \"$1\" in\n\
+               -Syu)\n\
+                 echo 'error: Partition /usr/lib/modules is mounted read only' >&2\n\
+                 echo 'error: failed to commit transaction (not enough free disk space)' >&2\n\
+                 exit 1\n\
+                 ;;\n\
+               -S)\n\
+                 echo 'error: failed to commit transaction (not enough free disk space)' >&2\n\
+                 exit 1\n\
+                 ;;\n\
+               *) exit 2 ;;\n\
+             esac\n",
+        );
+        let (tx, mut rx) = mpsc::channel(64);
+        let outcome = apply_system(
+            &request(&[UpdateSource::System], &[]),
+            false,
+            script.to_str().expect("script path"),
+            Some(HelperUpdate {
+                package: "veldmuis-skemer".to_string(),
+                version: "0.2.9-4".to_string(),
+            }),
+            tx,
+            CancelHandle::default(),
+        )
+        .await
+        .expect("apply");
+        let _ = drain(&mut rx).await;
+
+        assert!(!outcome.success);
+        assert_eq!(outcome.helper_updated, None);
+        let error = outcome.error.expect("error");
+        assert!(error.contains("Could not update Skemer automatically"));
+        assert!(error.contains("not enough free disk space"));
     }
 
     #[tokio::test]
